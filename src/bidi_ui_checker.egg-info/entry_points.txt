@@ -1,0 +1,2 @@
+[console_scripts]
+bidi-check = bidi_checker.cli:main

@@ -1,0 +1,14 @@
+Metadata-Version: 2.4
+Name: bidi-ui-checker
+Version: 0.1.0
+Summary: Detects BiDi / RTL / LTR directionality problems in web interfaces
+Requires-Python: >=3.11
+Requires-Dist: beautifulsoup4>=4.13
+Requires-Dist: tinycss2>=1.3
+Provides-Extra: html5
+Requires-Dist: html5lib>=1.1; extra == "html5"
+Provides-Extra: spike
+Requires-Dist: html5lib>=1.1; extra == "spike"
+Requires-Dist: lxml>=5.0; extra == "spike"
+Provides-Extra: dev
+Requires-Dist: pytest>=8.0; extra == "dev"

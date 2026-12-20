@@ -1,0 +1,12 @@
+beautifulsoup4>=4.13
+tinycss2>=1.3
+
+[dev]
+pytest>=8.0
+
+[html5]
+html5lib>=1.1
+
+[spike]
+html5lib>=1.1
+lxml>=5.0
