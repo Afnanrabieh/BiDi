@@ -23,6 +23,7 @@ from .model.report import (
 )
 from .model.severity import Severity
 from .rules import registry
+from .suppression import apply_suppressions, find_suppressions
 
 # Importing the rule modules is what registers the rules.
 from .rules import direction as _direction  # noqa: F401
@@ -144,6 +145,15 @@ def _run_rules(
                     file=context.path,
                 )
             )
+
+    # FR-32: an author may silence a reviewed false positive in the source.
+    findings, suppression_notes = apply_suppressions(
+        findings,
+        find_suppressions(context.source),
+        path=context.path,
+        known_rule_ids=frozenset(registry.rule_ids()),
+    )
+    diagnostics.extend(suppression_notes)
     return findings, diagnostics
 
 

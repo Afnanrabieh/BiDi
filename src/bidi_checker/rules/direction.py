@@ -29,6 +29,18 @@ __all__ = ["DirContradictsLang"]
 # invalid value is BD-DIR-003's concern, not this rule's.
 DIRECTIONAL_VALUES = frozenset({"ltr", "rtl"})
 
+# <bdo> exists to *override* direction: "bidirectional override". A dir on it
+# is a rendering instruction about character order, not a claim about the
+# language of the content, so a dir that disagrees with lang is what the
+# element is for rather than a contradiction. DETECTION_RULES.md says as much
+# under BD-MIX-005: "<bdo> is genuinely correct for demonstrating or forcing
+# raw order."
+#
+# <bdi> is deliberately NOT excluded. It *isolates* a run without overriding
+# it, and an explicit dir on it still declares that run's base direction, so
+# a dir contradicting lang is as wrong there as on a <span>.
+OVERRIDE_ELEMENTS = frozenset({"bdo"})
+
 _DIRECTION_WORDS = {"rtl": "right-to-left", "ltr": "left-to-right"}
 
 
@@ -40,10 +52,12 @@ class DirContradictsLang(Rule):
     the same content, so one of them is wrong.
 
     Severity is Error because the rule can tell a defect from a deliberate
-    choice: a bi-script language without a script subtag is treated as
-    undetermined and produces nothing, and an explicit script subtag
-    overrides the language default, so the transliteration case
-    (``lang="ar-Latn" dir="ltr"``) resolves correctly rather than firing.
+    choice. It stays silent wherever it cannot: a bi-script language without
+    a script subtag and an unrecognised language are both undetermined and
+    produce nothing; an explicit script subtag overrides the language
+    default, so the transliteration case (``lang="ar-Latn" dir="ltr"``)
+    resolves correctly rather than firing; and ``<bdo>``, whose whole
+    purpose is overriding direction, is out of scope.
     """
 
     rule_id = "BD-DIR-002"
@@ -54,6 +68,9 @@ class DirContradictsLang(Rule):
 
     def check(self, context: AnalysisContext) -> Iterable[Finding]:
         for element in context.elements_with_all_attributes("lang", "dir"):
+            if element.name in OVERRIDE_ELEMENTS:
+                continue  # Deliberate override, not a contradiction.
+
             lang_value = context.attribute_value(element, "lang")
             dir_value = context.attribute_value(element, "dir")
             if lang_value is None or dir_value is None:

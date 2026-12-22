@@ -330,3 +330,80 @@ def test_original_fixtures_are_not_modified_by_analysis(repo_root, path_name):
     before = path.read_bytes()
     analyze([path])
     assert path.read_bytes() == before
+
+
+# ============================================ Phase 5: unresolvable languages
+#
+# The rule must not claim a conflict when the language's direction cannot be
+# established. Before Phase 5 an unlisted language resolved to "ltr", so a
+# genuinely RTL language the table did not know was reported as a conflict --
+# and the message asserted it was "a left-to-right language".
+
+
+@pytest.mark.parametrize("lang", ["zz", "qqq", "xyz"])
+@pytest.mark.parametrize("declared", ["rtl", "ltr"])
+def test_unknown_language_never_fires(lang, declared):
+    source = f'<html lang="{lang}" dir="{declared}"><p>x</p></html>'
+    assert findings_for(source) == ()
+
+
+@pytest.mark.parametrize(
+    "lang", ["syc", "heb", "ara", "urd", "pus", "uig", "div", "azb"]
+)
+def test_rtl_languages_given_by_three_letter_code_do_not_fire_on_rtl(lang):
+    """Each of these was a false positive before Phase 5."""
+    source = f'<html lang="{lang}" dir="rtl"><p>x</p></html>'
+    assert findings_for(source) == ()
+
+
+@pytest.mark.parametrize("lang", ["syc", "heb", "urd"])
+def test_rtl_languages_given_by_three_letter_code_still_fire_on_ltr(lang):
+    """Recognising them is what lets the rule report the real conflict."""
+    finding = only_finding(f'<html lang="{lang}" dir="ltr"><p>x</p></html>')
+    assert finding.rule_id == RULE_ID
+    assert finding.evidence["langScriptDirection"] == "rtl"
+
+
+def test_the_message_never_calls_an_unknown_language_left_to_right():
+    """The old defect produced a finding whose text was simply false."""
+    for source in [
+        '<html lang="syc" dir="rtl"><p>x</p></html>',
+        '<html lang="zz" dir="rtl"><p>x</p></html>',
+    ]:
+        for finding in findings_for(source):
+            assert "a left-to-right language" not in finding.message
+
+
+# ================================================ Phase 5: direction overrides
+#
+# "Do not introduce assumptions that all direction differences are errors."
+
+
+def test_bdo_is_not_reported_because_overriding_is_its_purpose():
+    source = '<p lang="ar" dir="rtl">x <bdo lang="ar" dir="ltr">y</bdo></p>'
+    assert findings_for(source) == ()
+
+
+def test_bdo_is_excluded_whichever_direction_it_declares():
+    assert findings_for('<bdo lang="ar" dir="ltr">x</bdo>') == ()
+    assert findings_for('<bdo lang="en" dir="rtl">x</bdo>') == ()
+
+
+def test_bdi_is_still_reported_because_it_isolates_rather_than_overrides():
+    """<bdi dir> declares a base direction, so it can still contradict."""
+    finding = only_finding('<bdi lang="ar" dir="ltr">x</bdi>')
+    assert finding.element.tag == "bdi"
+    assert finding.severity is Severity.ERROR
+
+
+def test_an_enclosing_bdo_does_not_suppress_a_conflict_on_a_child():
+    """Only the element carrying the override is out of scope."""
+    source = (
+        '<bdo dir="ltr"><span lang="ar" dir="ltr">x</span></bdo>'
+    )
+    finding = only_finding(source)
+    assert finding.element.tag == "span"
+
+
+def test_a_bdo_without_lang_is_not_reported_either():
+    assert findings_for('<bdo dir="rtl">abc</bdo>') == ()

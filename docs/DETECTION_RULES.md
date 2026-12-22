@@ -144,7 +144,9 @@ placement is wrong.
 
 - **Severity:** Error · **Confidence:** high · **False-positive risk:** low
 - **Category:** `direction-declaration`
-- **Status: implemented** — `rules/direction.py`, 38 tests in `tests/test_rule_bd_dir_002.py`
+- **Status: implemented** — `rules/direction.py`, 61 tests in `tests/test_rule_bd_dir_002.py`
+- **Reviewed and hardened in Phase 5.** See the limitations below: the language table no longer
+  defaults to LTR, and `<bdo>` is out of scope.
 
 **Description.** An element declares a language written right-to-left (`ar`, `he`, `fa`, `ur`, `ps`,
 `sd`, `ug`, `yi`, `dv`, `ckb`, `nqo`, and their regional subtags) while declaring `dir="ltr"`, or the
@@ -154,11 +156,14 @@ generator produces when it copies an LTR template and swaps the language.
 
 **Detection logic.**
 1. For each element carrying both `lang` and `dir`, take the primary language subtag of `lang`,
-   lowercased.
-2. Look it up in a table of RTL-script languages. Where `lang` carries an explicit script subtag
-   (`az-Latn`, `ku-Arab`), the script subtag decides and overrides the language default.
-3. If the language's script direction and the `dir` value disagree, emit a finding on the `dir`
-   attribute.
+   lowercased. Skip `<bdo>`, whose purpose is overriding direction (see below).
+2. Resolve its direction. Where `lang` carries an explicit script subtag (`az-Latn`, `ku-Arab`),
+   the script subtag decides and overrides the language default. Otherwise look the primary
+   subtag up in the RTL table, then the LTR table.
+3. If the direction cannot be established — an unrecognised language, an unrecognised script,
+   or a bi-script language with no script subtag — **emit nothing**. The rule reports Error, so
+   it must stay silent wherever it cannot distinguish a defect from a deliberate choice.
+4. If the resolved direction and the `dir` value disagree, emit a finding on the `dir` attribute.
 
 **Incorrect**
 
@@ -184,16 +189,37 @@ generator produces when it copies an LTR template and swaps the language.
   finding at all, because neither `dir` value can be shown wrong — `az-Latn` is genuinely LTR and
   `az-Arab` genuinely RTL, so a Suggestion either way would be a false positive. With a script
   subtag present the rule fires normally at Error.
-- A right-to-left language **missing from the table** in `context/language.py` resolves to LTR by
-  default, so `lang="<unlisted-rtl>" dir="rtl"` would be reported wrongly. The table is the fix and
-  the extension point. This is the rule's main residual false-positive risk.
+- ~~A right-to-left language **missing from the table** in `context/language.py` resolves to LTR
+  by default, so `lang="<unlisted-rtl>" dir="rtl"` would be reported wrongly.~~
+  **Fixed in Phase 5.** Resolution is now three-way: known RTL, known LTR, or *undetermined*. An
+  unrecognised language yields no direction and therefore no finding. The defect was real and
+  measured — `lang="syc"` (Classical Syriac) and the ISO 639-2 code `lang="heb"` were both
+  reported as conflicts, with the finding's own message asserting the falsehood that they were
+  "a left-to-right language". Three-letter ISO 639-2/639-3 codes for the RTL languages were added
+  at the same time.
+  The residual risk now runs the **safe** way: a left-to-right language missing from
+  `LTR_LANGUAGES` costs a *missed* detection rather than a *wrong* Error, which is the trade
+  NFR-01 asks for. Both tables remain the extension point.
+- **`<bdo>` is out of scope** (Phase 5). `<bdo>` means "bidirectional override": a `dir` on it is
+  an instruction about character order, not a claim about the language of its content, so a `dir`
+  that disagrees with `lang` is what the element is *for*. This document already says as much
+  under [BD-MIX-005](#bd-mix-005): "`<bdo>` is genuinely correct for demonstrating or forcing raw
+  order." `<bdi>` is deliberately **not** excluded — it isolates a run without overriding it,
+  and an explicit `dir` on it still declares that run's base direction, so a contradiction there
+  is as real as on a `<span>`.
 - `dir="auto"` is never treated as a contradiction: it defers to the content, so it makes no
   directional claim to contradict. An invalid `dir` value is left to BD-DIR-003.
 - An element can legitimately declare an RTL `lang` with `dir="ltr"` when the content is a
   transliteration into Latin characters. This is rare; it justifies the suppression mechanism
   (FR-32) rather than weakening the rule. **In practice the script-subtag rule already covers the
   well-formed case**: `lang="ar-Latn" dir="ltr"` resolves to LTR and produces no finding. Only a
-  transliteration tagged as bare `lang="ar"` still needs suppression.
+  transliteration tagged as bare `lang="ar"` still needs suppression, and since Phase 5 that
+  suppression exists:
+
+  ```html
+  <!-- bidi-check-disable-next-line BD-DIR-002 -->
+  <p lang="ar" dir="ltr">Ahlan wa sahlan</p>
+  ```
 - This rule triggers on `test_pages/incorrect.html` at line 3, which is the MVP acceptance case.
 
 ---

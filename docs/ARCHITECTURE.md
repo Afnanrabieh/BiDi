@@ -450,7 +450,7 @@ Items marked ✅ exist after the Phase 1 spike; the rest are still to be created
 
 ```
 BiDi/
-├── README.md                       ✅ (stub)
+├── README.md                       ✅
 ├── pyproject.toml                  ✅
 ├── requirements-lock.txt           ✅
 ├── docs/                           ✅
@@ -462,6 +462,7 @@ BiDi/
 │   ├── cli.py                      ✅
 │   ├── loader.py                   ✅
 │   ├── analyzer.py                 ✅ orchestration
+│   ├── suppression.py              ✅ in-source suppression (FR-32)
 │   ├── parsing/      html.py  css.py        (folded into context/ for now)
 │   ├── context/      analysis.py              ✅
 │   │                 language.py              ✅ lang -> direction
@@ -474,7 +475,7 @@ BiDi/
 │   │                 physical_css.py  unicode_controls.py
 │   ├── model/        finding.py  report.py  severity.py   ✅
 │   └── reporting/    json_report.py  text_report.py       ✅
-├── tests/                          ✅ 208 passing, 1 strict xfail
+├── tests/                          ✅ 324 passing, 1 strict xfail
 │   ├── conftest.py                 ✅
 │   ├── test_parser_backends.py     ✅
 │   ├── test_css_positions.py       ✅
@@ -485,6 +486,8 @@ BiDi/
 │   ├── test_rule_bd_dir_002.py     ✅
 │   ├── test_json_report.py         ✅
 │   ├── test_cli.py                 ✅
+│   ├── test_suppression.py         ✅
+│   ├── test_docs_consistency.py    ✅
 │   └── fixtures/clean/  fixtures/positive/   ✅
 ├── test_pages/                     ✅ exists; becomes integration fixtures
 ├── results/                        ✅ exists; report output directory

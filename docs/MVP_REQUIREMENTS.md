@@ -149,7 +149,7 @@ Priorities use MoSCoW: **M** = must have for MVP, **S** = should have, **C** = c
 |---|---|---|
 | FR-30 | Read an optional config file (`bidi-check.toml`) from the working directory. | S |
 | FR-31 | Allow any rule to be disabled, and its severity to be overridden, by rule ID. | S |
-| FR-32 | Support an in-source suppression comment (`<!-- bidi-check-disable-next-line RULE-ID -->`) so a reviewed false positive can be silenced at its location. | C |
+| FR-32 | Support an in-source suppression comment (`<!-- bidi-check-disable-next-line RULE-ID -->`) so a reviewed false positive can be silenced at its location. **Implemented** (`suppression.py`); a comment naming an unknown rule, or matching no finding, is reported as a diagnostic rather than silently ignored. | C |
 | FR-33 | Run with zero configuration using documented defaults. | M |
 
 ---

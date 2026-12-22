@@ -6,6 +6,7 @@ import pytest
 
 from bidi_checker.context.language import (
     AMBIGUOUS_LANGUAGES,
+    LTR_LANGUAGES,
     RTL_LANGUAGES,
     direction_of_language,
 )
@@ -99,7 +100,8 @@ def test_empty_lang_is_undetermined():
 def test_resolution_records_how_it_decided():
     """The evidence field in a finding quotes this."""
     assert direction_of_language("ar").source == "language-table"
-    assert direction_of_language("en").source == "language-table-default"
+    assert direction_of_language("en").source == "language-table"
+    assert direction_of_language("zz").source == "unknown-language"
 
 
 def test_language_names_are_available_for_messages():
@@ -122,3 +124,111 @@ def test_rtl_table_holds_only_primary_subtags():
 
 def test_ambiguous_and_rtl_tables_do_not_overlap():
     assert not (AMBIGUOUS_LANGUAGES & RTL_LANGUAGES)
+
+
+# ===================================================== unknown languages
+#
+# Phase 5. An unrecognised language used to resolve to "ltr" by default,
+# which made the resolver answer confidently about languages it had never
+# heard of. See the module docstring of context/language.py.
+
+
+@pytest.mark.parametrize("lang", ["zz", "qqq", "xyz", "zxx", "und"])
+def test_an_unrecognised_language_yields_no_direction(lang):
+    """Silence beats a guess: this is what stops the false positive."""
+    resolved = direction_of_language(lang)
+    assert resolved.direction is None
+    assert resolved.is_determined is False
+    assert resolved.source == "unknown-language"
+
+
+def test_an_unrecognised_language_is_not_assumed_left_to_right():
+    """The specific defect Phase 5 removed."""
+    assert direction_of_language("zz").direction != "ltr"
+
+
+@pytest.mark.parametrize(
+    "lang",
+    [
+        "syc",   # Classical Syriac
+        "heb",   # Hebrew, ISO 639-2
+        "ara",   # Arabic, ISO 639-2
+        "arb",   # Standard Arabic
+        "urd",   # Urdu
+        "pus",   # Pashto
+        "snd",   # Sindhi
+        "uig",   # Uyghur
+        "div",   # Divehi
+        "fas",   # Persian
+        "yid",   # Yiddish
+        "azb",   # South Azerbaijani, written in Arabic script
+    ],
+)
+def test_three_letter_rtl_codes_resolve_to_rtl(lang):
+    """These were reported as left-to-right before Phase 5."""
+    assert direction_of_language(lang).direction == "rtl"
+
+
+def test_a_script_subtag_still_decides_for_an_unknown_language():
+    """Step 1 runs before the language tables, so this stays resolvable."""
+    assert direction_of_language("zz-Arab").direction == "rtl"
+    assert direction_of_language("zz-Latn").direction == "ltr"
+
+
+# ================================================= the left-to-right table
+
+
+@pytest.mark.parametrize(
+    "lang",
+    ["en", "fr", "de", "es", "pt", "ja", "zh", "ru", "hi", "tr", "ko",
+     "it", "nl", "pl", "sv", "el", "th", "vi", "id", "sw"],
+)
+def test_known_ltr_languages_resolve_through_the_table(lang):
+    resolved = direction_of_language(lang)
+    assert resolved.direction == "ltr"
+    assert resolved.source == "language-table"
+    assert lang in LTR_LANGUAGES
+
+
+def test_three_letter_ltr_codes_resolve_to_ltr():
+    for lang in ["eng", "fra", "deu", "spa", "zho", "jpn", "kor", "azj"]:
+        assert direction_of_language(lang).direction == "ltr"
+
+
+# ============================================== additional ambiguous cases
+
+
+@pytest.mark.parametrize("lang", ["pa", "ks", "lad", "men", "pan", "kas"])
+def test_further_bi_script_languages_are_undetermined(lang):
+    """Each is routinely written in both an RTL and an LTR script."""
+    resolved = direction_of_language(lang)
+    assert resolved.direction is None
+    assert resolved.source == "ambiguous-language"
+
+
+@pytest.mark.parametrize(
+    "lang,expected",
+    [("pa-Arab", "rtl"), ("pa-Guru", "ltr"),
+     ("ks-Arab", "rtl"), ("ks-Deva", "ltr")],
+)
+def test_a_script_subtag_resolves_the_ambiguous_languages(lang, expected):
+    assert direction_of_language(lang).direction == expected
+
+
+# ===================================================== table bookkeeping
+
+
+def test_the_three_language_tables_are_disjoint():
+    """A code in two tables would make resolution order load-bearing."""
+    assert not (RTL_LANGUAGES & LTR_LANGUAGES)
+    assert not (AMBIGUOUS_LANGUAGES & LTR_LANGUAGES)
+    assert not (AMBIGUOUS_LANGUAGES & RTL_LANGUAGES)
+
+
+def test_ltr_table_holds_only_primary_subtags():
+    assert not [code for code in LTR_LANGUAGES if "-" in code]
+
+
+def test_every_documented_rtl_language_is_absent_from_the_ltr_table():
+    for lang in DOCUMENTED_RTL:
+        assert lang not in LTR_LANGUAGES

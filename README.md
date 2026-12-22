@@ -78,6 +78,7 @@ What works today:
 - **Full UTF-8 output on Windows**, so Arabic and Hebrew render in the terminal instead of raising an encoding error.
 - **Meaningful exit codes**, so the tool can be used in a CI pipeline.
 - **Offline by design** — the analyzer never fetches a remote URL.
+- **In-source suppression** — a reviewed false positive can be silenced at its line with a `<!-- bidi-check-disable-next-line RULE-ID -->` comment.
 
 What is documented but not yet implemented: 24 further detection rules, CSS cascade analysis, and the web interface. See [Development Roadmap](#development-roadmap).
 
@@ -129,8 +130,19 @@ An element declares a language written in one direction while explicitly setting
 
 - `dir="auto"` — the browser decides from the content, so it cannot contradict anything.
 - An ambiguous language with no script subtag, such as a bare `lang="az"` — neither `dir` value can be shown to be wrong.
+- **An unrecognised language**, such as `lang="zz"` — its direction cannot be established, so no conflict can be proven.
 - Transliterated content such as `lang="ar-Latn" dir="ltr"` — Arabic written in Latin script really is LTR.
+- **`<bdo>` elements** — `<bdo>` exists to override direction, so a `dir` that disagrees with `lang` is what the element is for. `<bdi>` is still checked: it isolates a run rather than overriding it.
 - Invalid `dir` values — a separate documented rule covers those.
+
+A finding that survives all of that can still be wrong in a way only the author can judge — Arabic transliterated into Latin characters but tagged as bare `lang="ar"`, for instance. For those, a suppression comment silences the rule at that line:
+
+```html
+<!-- bidi-check-disable-next-line BD-DIR-002 -->
+<p lang="ar" dir="ltr">Ahlan wa sahlan</p>
+```
+
+A comment that names an unknown rule, or that matches no finding, is reported as a diagnostic rather than quietly doing nothing.
 
 The full specification, including its known limitations, is in [DETECTION_RULES.md](docs/DETECTION_RULES.md). That document also specifies the other 24 rules planned for the MVP, across five categories: direction declarations, direction inheritance, mixed-direction text, physical CSS properties, and suspicious Unicode bidi control characters.
 
@@ -297,7 +309,7 @@ Arabic and Hebrew are written as real UTF-8 characters rather than escape sequen
 pytest
 ```
 
-The suite currently reports **215 passing tests and 1 documented expected failure**. The expected failure records a real limitation of an optional parser backend, which miscounts the first line when the file begins with a byte-order mark; it is marked strictly, so it will be reported if that behaviour ever changes.
+The suite currently reports **324 passing tests and 1 documented expected failure**. The expected failure records a real limitation of an optional parser backend, which miscounts the first line when the file begins with a byte-order mark; it is marked strictly, so it will be reported if that behaviour ever changes.
 
 Linting:
 
@@ -342,7 +354,7 @@ These are stated openly rather than discovered later:
 - **JavaScript is not executed.** Direction set at runtime is invisible to the tool.
 - **The rendered page is not inspected.** Problems that only appear after layout cannot be detected yet; that is the purpose of Phase 3.
 - **Column numbers are approximate in malformed markup.** Positions are recovered from the raw source, so badly broken HTML can shift them.
-- **The RTL-language table is finite.** A right-to-left language that is not listed will be treated as left-to-right, which could cause a missed detection or a false report. The table is the natural extension point.
+- **The language tables are finite**, but they now fail safely. A language in neither table resolves to "undetermined" and produces no finding, so an omission costs a *missed* detection rather than a *wrong* error. Both tables are the natural extension point.
 - **Caret alignment is wrong on RTL lines.** In text output, the `^^^` marker is positioned by character count, which is arithmetically correct but does not line up visually under right-to-left glyphs. Snippets are therefore off by default, and the planned web interface will highlight by offset instead.
 
 ## Documentation
