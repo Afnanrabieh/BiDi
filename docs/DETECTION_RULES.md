@@ -5,7 +5,7 @@
 | Document | Initial detection rule specification |
 | Rule-set version | 0.1 |
 | Date | 2026-12-19 |
-| Status | Proposed — under review, not implemented |
+| Status | Partly implemented — BD-DIR-001, BD-DIR-002, BD-DIR-003, BD-DIR-004, BD-UNI-001, BD-UNI-002 and BD-MIX-002 are built; the remaining 18 are specified, not implemented |
 | Audience | Project supervisor / examiner, and whoever implements or extends the rule engine |
 
 See [MVP_REQUIREMENTS.md](MVP_REQUIREMENTS.md) for scope and [TEST_PLAN.md](TEST_PLAN.md) for the
@@ -88,6 +88,15 @@ Deferred rules are listed in §8.
 
 - **Severity:** Error · **Confidence:** high · **False-positive risk:** low
 - **Category:** `direction-declaration`
+- **Status: implemented** — `rules/direction.py` (`MissingRootDir`), 80 tests in
+  `tests/test_rule_bd_dir_001.py`
+- Both documented mitigations are implemented: an absolute threshold **and** a share of all strong
+  characters. One condition was tightened beyond the specification — see
+  "text that declares its own direction" below.
+- **The predominance measure was investigated experimentally** and the findings are recorded under
+  "Limitations and false positives" below, with the full comparison in
+  [EXPERIMENT_BD-DIR-001.md](EXPERIMENT_BD-DIR-001.md). **No production behaviour changed as a
+  result**: the rule still counts characters, and both thresholds are unchanged.
 
 **Description.** The document contains strong right-to-left text but the root `<html>` element has no
 `dir` attribute. Absent `dir`, the base direction defaults to `ltr`, so RTL paragraphs are aligned to
@@ -102,6 +111,25 @@ placement is wrong.
 3. If the strong-RTL count is at least `N` (default 3) **and** `<html>` carries no `dir` attribute
    **and** no CSS rule sets `direction` on `html`, `:root`, or `body`, emit a finding on the `<html>`
    element.
+
+**As implemented.** The thresholds are `MIN_STRONG_RTL = 3` and `MIN_RTL_SHARE = 0.5`: the strong-RTL
+count must reach 3 *and* exceed half of all strong characters, which is the mitigation this
+document's own limitations section asks for. Two refinements were needed to make the rule
+trustworthy at Error severity:
+
+- **Text that declares its own direction is not counted.** The specification's condition names only
+  `<html>` for the attribute but names `body` for CSS, which is an asymmetry: a `dir="rtl"` on
+  `<body>` and a CSS `direction: rtl` on `body` declare the same thing. Characters inside any
+  element carrying a valid `dir` (or a templated one) are therefore excluded from both counts. The
+  misplaced-`dir` case is [BD-DIR-004](#bd-dir-004)'s to report, at Warning, and reporting it here
+  as an Error would assert something false — that no base direction is declared.
+- **A `dir` present but invalid does not silence the rule's sibling.** `<html>` *carrying* `dir` in
+  any form, valid or not, stops this rule; an unusable value is reported by
+  [BD-DIR-003](#bd-dir-003) rather than by both rules at once.
+
+The CSS condition is evaluated against the HTML file's own `<style>` elements and the `style`
+attribute of `<html>` and `<body>`, parsed with tinycss2
+(`context/inline_css.py`). Stylesheets referenced by `<link>` are not loaded — see the limitations.
 
 **Incorrect**
 
@@ -125,17 +153,96 @@ placement is wrong.
 </html>
 ```
 
+**Does not trigger when.**
+- `<html>` carries a `dir` attribute of any kind, including `dir="auto"`, `dir=""` and an invalid
+  value. Only the *absent* attribute is this rule's defect.
+- The strong-RTL character count is below 3, or is not a strict majority of all strong characters.
+  An English page quoting one Arabic phrase keeps an `ltr` root, which is correct.
+- Every right-to-left run sits inside an element that declares its own `dir`, including a `dir` on
+  `<body>` or on a wrapper element.
+- A `<style>` element or a `style` attribute sets CSS `direction` on `html`, `:root`, or `body`.
+- The right-to-left characters are only invisible directional marks or controls (U+200E–U+200F,
+  U+061C, U+202A–U+202E, U+2066–U+2069).
+- The right-to-left text is only inside `<script>`, `<style>`, a comment, or an attribute value.
+- The file is a fragment with no `<html>` element: there is no root to carry `dir`, and a fragment
+  is normally embedded in a document whose root does.
+
 **Limitations and false positives.**
 - A page that is predominantly English but quotes a short Arabic phrase should **not** have
-  `dir="rtl"` on the root. The threshold `N` and a proportion check mitigate this, but any threshold
-  is a heuristic; a document whose only RTL content is one quoted word may still be flagged. Consider
-  requiring strong-RTL characters to exceed both an absolute count and a share of all strong
-  characters.
+  `dir="rtl"` on the root. ~~The threshold `N` and a proportion check mitigate this~~ — **both are
+  now implemented**, and the stronger protection is the exclusion of text that declares its own
+  direction, since a deliberately quoted phrase is normally wrapped in `<span dir="rtl">`. The
+  residual case is an Arabic phrase quoted in an English page with *no* markup around it and enough
+  characters to form a majority of the page's strong text, which a very short English page can
+  reach — and it is **measured, and a real false positive**: see "A false positive of the same
+  origin" below. Fixture `clean_en_quoting_arabic.html` pins the well-formed case.
+- **Stylesheets referenced by `<link>` are not loaded** (standing limitation 1: the cascade is not
+  resolved). A page that declares its base direction only in an external stylesheet is reported.
+  This is the main false positive the unresolved cascade causes, and the MVP cannot remove it
+  without the CSS loading that Phase 2 brings. The in-document cases — `<style>` and `style` — are
+  covered.
+- **The rule's main false negative, measured.** An ordinary Arabic page carrying Latin brand names,
+  product names or URLs can fall below the share threshold and be missed. A page of three Arabic
+  phrases plus `Google Maps, WhatsApp, iPhone 15 Pro Max` counts 21 strong RTL characters against
+  30 strong LTR ones — a share of `0.41` — and produces nothing, although it plainly needs
+  `dir="rtl"`. Two further pages of the same shape measure `0.28` (Arabic headings against four
+  Latin product names in a list) and `0.38` (the Hebrew counterpart). The behaviour is pinned by
+  `test_an_arabic_page_full_of_latin_brand_names_is_missed`, which fails if it changes unnoticed.
+- **A false positive of the same origin, measured.** A *short English* page carrying Arabic personal
+  names is reported when it should not be. A three-item English attendee list with one Arabic name
+  per item counts 30 strong RTL characters against 28 strong LTR ones — a share of `0.52` — and the
+  rule speaks, although the page is English and needs no `dir="rtl"`; the Arabic names need
+  *isolation* ([BD-MIX-001](#bd-mix-001), [BD-MIX-004](#bd-mix-004)), not a right-to-left root. The
+  same effect makes the "English quoting Arabic" case above a measured false positive rather than a
+  theoretical one: a two-element English page whose only other content is an Arabic proverb measures
+  `0.68`. Both are pinned in `tests/test_experiment_bd_dir_001.py`.
+- **Why the character count fails in *both* directions.** The share is computed over *characters*,
+  so it weighs each language by how much room its text takes rather than by how much of the page is
+  written in it. Arabic and Hebrew words are shorter in characters than their English glosses, and
+  Latin brand names are long — so a handful of Latin names outvotes the Arabic prose around them
+  (the false negative), while on a short page a few Arabic names outvote the English labels beside
+  them (the false positive). The two failures are one failure: **character length is not what makes
+  a page's direction.** Changing the threshold cannot fix this, because the error is in the unit,
+  not in the tolerance.
+- **The threshold is deliberately not loosened.** NFR-01 asks that a rule reporting Error be
+  trustworthy when it speaks, and this project states that the missed detection is the better
+  failure. A share of `0.3` would catch the brand-name page, and the measured case *against* making
+  that change is recorded in [EXPERIMENT_BD-DIR-001.md](EXPERIMENT_BD-DIR-001.md) §2: on the
+  experimental corpus a `0.3` threshold leaves two English pages that must not be reported sitting
+  within `0.05` of the boundary (`0.257` and `0.275`), so its clean precision there is a margin of a
+  few characters rather than a property of the measure.
+- **Experimental evidence for a better measure — not adopted.** Six candidate measures were scored
+  against a 30-page labelled corpus; the full comparison, corpus and threats to validity are in
+  [EXPERIMENT_BD-DIR-001.md](EXPERIMENT_BD-DIR-001.md), reproduced by
+  `python experiments/run_bd_dir_001.py`. Measuring the share by **text run** — one vote per maximal
+  stretch of same-direction strong text, so `Google Maps, WhatsApp, iPhone 15 Pro Max` counts once
+  rather than 30 times — measured as follows **on that corpus only**:
+
+  | Measure | TP | FP | TN | FN | Precision | Recall | F1 |
+  |---|---|---|---|---|---|---|---|
+  | Character share, 0.50 — **what production does** | 9 | 1 | 16 | 4 | 0.900 | 0.692 | 0.783 |
+  | Text-run share, 0.50 — **experimental, not adopted** | 11 | 0 | 17 | 2 | 1.000 | 0.846 | 0.917 |
+
+  The run measure also separates the two classes about four times more widely (an overlap of `0.10`
+  against `0.40`), which is the finding that matters: a measure whose classes overlap by `0.40`
+  cannot be fixed by choosing a different threshold. **These numbers describe 30 hand-written pages
+  and nothing else.** They rank the measures; they are not an estimate of accuracy on real web
+  pages, the corpus and the candidate measures share an author, and roughly ±0.2 is the interval on
+  a proportion drawn from 13 positive examples. **Recommendation: investigate text-run analysis
+  further**, on a pre-registered corpus of **at least 100 labelled pages including real web pages**,
+  before any production change. Two residual facts stand whichever measure is chosen: the Arabic
+  page whose longest blocks are Latin product names is missed by *all six* measures, and a
+  threshold change must not be bundled with a unit change, or a later regression cannot be
+  attributed to either.
+- An **exactly even** split of strong characters (share `0.5`) produces nothing, so a genuinely
+  half-Arabic, half-English document with no `dir` is missed, for the same reason.
 - RTL content injected by JavaScript at runtime is invisible to the analyser (limitation X3), so the
   rule under-reports on client-rendered pages.
 - **Verified pitfall:** U+200F RIGHT-TO-LEFT MARK has bidi class `R` and U+061C ARABIC LETTER MARK has
   class `AL`. Without the exclusion in step 2, a page containing a single invisible mark and no
-  Arabic at all is reported as RTL content.
+  Arabic at all is reported as RTL content. Fixture `clean_rlm_only_no_root_dir.html` is the
+  regression test, and `context/unicode_bidi.py` performs the exclusion.
+- Suppressible with `<!-- bidi-check-disable-next-line BD-DIR-001 -->` on the line before `<html>`.
 
 ---
 
@@ -229,15 +336,30 @@ generator produces when it copies an LTR template and swaps the language.
 
 - **Severity:** Error · **Confidence:** high · **False-positive risk:** low
 - **Category:** `direction-declaration`
+- **Status: implemented** — `rules/direction.py` (`InvalidDirValue`), 102 tests in
+  `tests/test_rule_bd_dir_003.py`
 
 **Description.** The `dir` attribute accepts only `ltr`, `rtl`, and `auto` (ASCII
 case-insensitively). Any other value is ignored by the browser, which silently falls back to
 inheritance — so the author believes direction is set when it is not. An empty `dir=""` is also
 invalid.
 
+**Why it matters.** Nothing in the rendered page reports the mistake. The element simply inherits
+its parent's base direction, which on most pages is `ltr`, so an author who wrote `dir="right"` to
+make an Arabic block read correctly sees exactly the layout they were trying to fix, with no error
+anywhere to explain it. The defect also survives review, because the attribute *looks* present.
+
 **Detection logic.** For every `dir` attribute, lowercase the value and compare against
 `{ltr, rtl, auto}`. Report a mismatch, and include a suggestion for the nearest valid value when the
 intent is obvious (`right` → `rtl`, `left` → `ltr`).
+
+**As implemented.** The comparison is on the value exactly as the parser decodes it, lowercased and
+not trimmed, because `dir` is an enumerated attribute and HTML matches its keywords exactly apart
+from ASCII case — ` rtl ` really is invalid in a browser. When the trimmed value *is* a keyword the
+finding says so explicitly, so the report does not read like a tool bug. The nearest-valid-value
+table (`_NEAREST_VALID_DIR`) is deliberately small: `right`, `right-to-left`, `righttoleft`, `rl`,
+`left`, `left-to-right`, `lefttoright`, `lr`, `automatic`. A wrong guess about intent is worse than
+no guess, so anything else gets the three keywords listed instead.
 
 **Incorrect**
 
@@ -252,9 +374,30 @@ intent is obvious (`right` → `rtl`, `left` → `ltr`).
 <div dir="rtl">نص عربي</div>
 ```
 
-**Limitations.** None material. Note that unknown values on a *template* attribute
-(`dir="{{ direction }}"`) are server-side interpolation, not errors — detect the interpolation
-syntaxes listed under BD-MIX-002 and exempt them.
+**Does not trigger when.**
+- The value is `ltr`, `rtl`, or `auto` in any ASCII case — `dir="RTL"`, `dir="Auto"` (test plan
+  DC-09, fixture `clean_dir_uppercase.html`).
+- The value holds a template placeholder in any of the syntaxes listed under
+  [BD-MIX-002](#bd-mix-002) — `{{ … }}`, `{% … %}`, `${ … }`, `<%= … %>`, `{ … }`, `%s`,
+  `%(name)s`. The value a browser sees is substituted server-side and the tool cannot read it
+  (`context/templating.py`, fixture `clean_dir_templated.html`).
+- The element carries no `dir` attribute at all. A missing base direction is
+  [BD-DIR-001](#bd-dir-001)'s concern.
+- The attribute could not be located in the raw source. A finding with no position would be worse
+  than none; the gap is recorded as a run diagnostic.
+
+**Limitations.** None material. Four worth stating:
+- A **template placeholder is exempt whatever it interpolates to**, so `dir="{{ x }}"` where `x` is
+  always `"right"` is never reported. Exempting is the safe way to be wrong for an Error rule, and
+  the tool genuinely cannot see the substituted value.
+- The exemption patterns are generous by design, so a literal value that merely *looks* like a
+  placeholder — `dir="{weird}"` — is also exempt. A false negative, not a false positive.
+- `dir=" rtl "` is reported here *and*, where `lang` disagrees with the trimmed keyword, by
+  BD-DIR-002, which trims before comparing. Both findings are true — the value is unusable, and the
+  direction it was meant to express contradicts `lang` — but a reader sees two findings for one
+  typo. Vanishingly rare in practice; recorded rather than papered over.
+- A tag carrying the same attribute twice (`<p dir="rtl" dir="right">`) is read by the parser as
+  the first value only, so the second is not examined.
 
 ---
 
@@ -263,6 +406,11 @@ syntaxes listed under BD-MIX-002 and exempt them.
 
 - **Severity:** Warning · **Confidence:** medium · **False-positive risk:** medium
 - **Category:** `direction-declaration`
+- **Status: implemented** — `rules/direction.py` (`DirectionBelowRoot`), 83 tests in
+  `tests/test_rule_bd_dir_004.py`, over the structural helpers in `context/direction.py`
+  (34 further tests in `tests/test_context_direction.py`)
+- **The gap below is now closed.** The markup this rule reports previously produced no finding at
+  all. That paragraph is kept as the record of why BD-DIR-001 is shaped the way it is.
 
 **Description.** Base direction is set on `<body>` or on a wrapper `<div>` rather than on `<html>`.
 Content inside is ordered correctly, but anything outside that subtree is not: the viewport scrollbar
@@ -273,6 +421,11 @@ the root element.
 **Detection logic.** If `<html>` has no `dir` and no CSS `direction` on `html`/`:root`, but a `dir`
 attribute or a CSS `direction` declaration exists on `body` or on a descendant that contains the
 majority of the document's text, emit a finding and suggest hoisting it to `<html>`.
+
+**How [BD-DIR-001](#bd-dir-001) leaves room for it.** BD-DIR-001 excludes text that declares its own
+direction from its counts, precisely so that a `dir` in the wrong place is reported here at Warning
+rather than there as an Error. Before this rule existed that markup produced **no finding at all** —
+the deliberate trade of silence rather than a wrong Error. That silence is now filled.
 
 **Incorrect**
 
@@ -294,6 +447,66 @@ majority of the document's text, emit a finding and suggest hoisting it to `<htm
 `dir` on the region, not the root — that is correct and this rule must not fire. Distinguish the two
 by checking whether the directed subtree holds most of the document's strong text. This heuristic is
 the reason the rule is a Warning.
+
+**Implementation notes.**
+
+- **Four conditions, all required.** The root carries no `dir` *and* no CSS `direction` via `html`
+  or `:root`; the document is predominantly right-to-left; a declaration below the root resolves to
+  `rtl`; and that declaration's subtree holds more than half the document's strong text.
+- **"Predominantly right-to-left" reuses BD-DIR-001's constants** — `MIN_STRONG_RTL = 3` and
+  `MIN_RTL_SHARE = 0.5`, imported rather than restated — so the two rules share one definition and
+  the hand-off between them is exact. The detection logic above does not name an RTL condition; it
+  is taken from the rule's purpose, since without it every LTR page carrying `<body dir="ltr">`
+  would earn a Warning.
+- **Share is measured in strong characters**, over the same text nodes BD-DIR-001 reads, so
+  `<script>` and `<style>` are excluded as code (EC-11) and the numerator and denominator agree.
+  A nested run that overrides the direction still counts toward its ancestor's subtree: the
+  question is what the outer declaration is the *base* direction for.
+- **Several sibling declarations are summed**, and one finding is emitted at the first. This
+  generalises "a descendant that contains the majority": two wrappers that between them cover the
+  page are the same mistake as one that covers it, and neither holds a majority alone. The others
+  appear as related locations, and `declarationCount` records how many there were.
+- **Only the outermost declaration is a candidate.** A `dir` inside an already-directed subtree is
+  a nested override, not a misplaced root declaration — [BD-INH-003](#bd-inh-003)'s concern — so
+  `dir` sprayed onto every element yields one finding, not many.
+- **Location.** At the misplaced `dir` attribute, which is the thing to move, with a related
+  location on `<html>` where it belongs. For the CSS case there is no attribute to point at, so the
+  finding sits on the `<body>` tag; locating the CSS declaration itself needs the style-block offset
+  mapping that does not exist yet.
+- **An invalid value is not a declaration.** `<body dir="right">` leaves the text undirected, so
+  BD-DIR-001 reports it as an Error and [BD-DIR-003](#bd-dir-003) reports the value. This rule stays
+  silent, and a test asserts that hand-off.
+
+**Known false negatives.**
+
+- **`dir="auto"` below the root is not reported.** `auto` makes no directional claim of its own —
+  [BD-DIR-002](#bd-dir-002) skips it for the same reason — and it is chosen deliberately for content
+  whose direction the author cannot know. But a predominantly RTL page using `<body dir="auto">`
+  has exactly the root-level defect this rule describes, and it goes unreported. Decided before
+  implementation and pinned by `test_dir_auto_below_the_root_is_silent_across_every_rule`, so the
+  gap cannot close by accident.
+- **CSS on a descendant other than `body`.** The detection logic allows a CSS `direction` on any
+  majority-text descendant, but matching a class or id selector to an element needs the static
+  selector matcher [BD-INH-001](#bd-inh-001) will bring, and cascade resolution is out of scope
+  (X4). Only `body` as a selector subject, and `style` attributes, are covered. `body > div` is
+  correctly *not* matched: its subject is the div.
+- **Linked stylesheets are not loaded**, so a page declaring its direction only in an external
+  stylesheet is invisible to both halves of this rule.
+
+**Interaction with BD-DIR-001.** Where the misplaced declaration governs all of the page's RTL text,
+BD-DIR-001 is silent and only this rule reports — the intended hand-off. Where RTL text sits
+*outside* the directed subtree, most commonly an Arabic or Hebrew `<title>` in `<head>`, that text
+really is undirected under an undeclared root, so BD-DIR-001 reports it as an Error and this rule
+reports the misplaced declaration as a Warning. Both findings are true and name different defects:
+the title is a concrete example of the text the misplaced `dir` fails to govern. Not duplication,
+by the same reasoning as [BD-DIR-002](#bd-dir-002) and [BD-DIR-003](#bd-dir-003) co-firing on one
+attribute.
+
+**Overlap with BD-INH-002, which is not yet built.** A page declaring direction only through
+`body { direction: rtl }` satisfies this rule *and* [BD-INH-002](#bd-inh-002) ("direction set in CSS
+only, not via `dir`"). They make different points — below the root, versus in CSS rather than markup
+— and both are true. When BD-INH-002 lands, the pair should be reviewed together to confirm the two
+messages read as one story rather than as a repetition.
 
 ---
 
@@ -519,6 +732,9 @@ precision gain available to this project.
 
 - **Severity:** Warning · **Confidence:** medium · **False-positive risk:** low
 - **Category:** `mixed-content`
+- **Status: implemented** — `rules/mixed.py` (`UnisolatedInterpolation`), 142 tests in
+  `tests/test_rule_bd_mix_002.py` and 68 in `tests/test_interpolation.py`, over the placeholder
+  locator in `context/interpolation.py` and `SourceMap.find_text`
 
 **Description.** A template placeholder sits in a text node without isolation. The direction of what
 gets substituted is unknown at authoring time — a user name, a city, a product title — so it may be
@@ -529,6 +745,56 @@ real-world defect class because it only manifests for some users' data.
 **Detection logic.** Match common interpolation syntaxes in text nodes — `{{ … }}`, `{ … }`,
 `${ … }`, `%s`, `%(name)s`, `<%= … %>`, `{% … %}` — and report any occurrence not enclosed by
 `<bdi>`, an element with an explicit `dir` (including `dir="auto"`), or isolate controls.
+
+*As implemented*, in the order the checks run:
+
+1. **Match and merge.** The syntaxes are the ones `context/templating.py` already holds, shared with
+   BD-DIR-003's attribute exemption. They overlap by construction — the generous `{ … }` form
+   matches *inside* the others, so `{{ userName }}` matches twice and `{% … %}` matches twice at the
+   same offsets. Matches are sorted by start offset, longest first at equal starts, and any match
+   **fully contained** in one already accepted is discarded, so one placeholder yields one finding.
+2. **Isolate controls first.** A placeholder counts as isolated when an isolate initiator
+   (U+2066 LRI, U+2067 RLI, U+2068 FSI) is open where it starts and does not close before it ends.
+   The check is **per offset, inside the placeholder's own text node**: an isolate that closes
+   earlier in the node, one that opens later, a lone U+2069 PDI, or a control in a sibling text node
+   does not silence anything.
+3. **Then a wrapper element.** The nearest ancestor that is `<bdi>`, or that carries a usable
+   explicit `dir`, is the candidate. `<bdi>` needs no `dir`; `ltr`, `rtl` and `auto` count in any
+   ASCII case; a value the tool cannot read because it is itself templated counts, since suppressing
+   is the safe way to be wrong; an **invalid** value does not count, because HTML's user-agent
+   stylesheet maps only `[dir=ltr i]`, `[dir=rtl i]` and `[dir=auto i]` to `unicode-bidi: isolate`
+   and a browser ignores the rest. A `<bdo>` carrying a valid `dir` **is** a boundary: it isolates
+   its content from the surroundings, and choosing it where `<bdi>` was meant is
+   [BD-MIX-005](#bd-mix-005)'s finding, not this rule's.
+4. **The wrapper must not be carrying the sentence.** Read literally, "not enclosed by … an element
+   with an explicit `dir`" exempts this rule's own Incorrect example, whose `<p>` carries
+   `dir="rtl"`. That `dir` isolates the paragraph from its *siblings*; it does nothing for the
+   Arabic sentence sharing the paragraph with the placeholder. So the candidate's whole **isolation
+   scope** is measured: every text node in its subtree, minus the text of any descendant that is
+   itself a boundary (that text belongs to the nested scope), minus every placeholder span. If any
+   strong directional character remains, the candidate is carrying a sentence and the placeholder is
+   **not** isolated.
+5. **Confidence, not a gate.** The rule runs on left-to-right pages too — an RTL name inside an LTR
+   sentence is half of the defect the description names — so there is no base-direction
+   precondition. Confidence is `0.60` where the document holds strong right-to-left text or an
+   ancestor declares `dir="rtl"`, and `0.40` where it holds neither; `0.20` is subtracted when the
+   placeholder names direction-neutral-looking data (next paragraph).
+
+**Direction-neutral names.** A placeholder is read as naming neutral data when any of its identifier
+*words* is one of `count`, `total`, `num`, `qty`, `index`, `id`. The tokenisation is: take every run
+matching `[A-Za-z_][A-Za-z0-9_]*` (everything else — the delimiters of all seven syntaxes, `.`, `|`,
+parentheses, whitespace — separates), split each run at underscores, split each part at camel-case
+boundaries, and lower-case the result. So `{{ account_id }}` → `account`, `id` and `{{ itemCount }}`
+→ `item`, `count` are both neutral, while `{{ idiom }}` → `idiom` is not: the match is by word, not
+by substring. It **lowers confidence and never exempts** — the specification says "lower confidence",
+and the tool cannot read the substituted value's type.
+
+**Where the finding points.** At the placeholder itself, not at the element. No parser backend
+records a position for a *string* — only for elements — so the placeholder is located by searching
+the raw source for it (`SourceMap.find_text`), with every candidate offset checked against the
+regions `context/control_scan.py` lexes so that an identical placeholder in a comment, an attribute
+value or a `<script>` body is never the occurrence reported. A monotonic cursor over the
+document-ordered text nodes gives two identical placeholders on one line two distinct columns.
 
 **Incorrect**
 
@@ -545,10 +811,42 @@ real-world defect class because it only manifests for some users' data.
 `dir="auto"` on the wrapper is an acceptable alternative: it sets the wrapper's direction from the
 first strong character of the substituted value.
 
-**Limitations and false positives.** A placeholder known to hold direction-neutral data — an integer
-count, an ISO date, an enum — needs no isolation, and the tool cannot know the value's type. A
-placeholder name matching `count|total|num|qty|index|id` may reasonably lower confidence. Literal
-braces in prose (`use {braces} like this`) will be misread as interpolation.
+**Limitations and false positives.**
+
+- A placeholder known to hold direction-neutral data — an integer count, an ISO date, an enum —
+  needs no isolation, and the tool cannot know the value's type. A neutral-looking *name* lowers
+  confidence, as above, but the finding is still made.
+- **Literal braces in prose** (`use {braces} like this`) are misread as interpolation. Named by this
+  rule's specification, and a consequence of sharing the pattern list with BD-DIR-003: narrowing the
+  `{ … }` form to quieten a Warning rule would move an Error rule's exemption boundary, which is the
+  worse trade. Pinned by `test_prose_with_literal_braces_is_reported`.
+- **`<bdi>Hello {{ name }}</bdi>` is reported**, because `Hello` is strong text sharing the
+  wrapper's isolation scope. The `<bdi>` does isolate the whole run from the surrounding sentence,
+  so this is a true false positive; it is the cost of the step-4 discriminator that makes the rule
+  fire on its own Incorrect example at all, and the markup is one authors rarely write (`Hello
+  <bdi>{{ name }}</bdi>` is the ordinary form). Pinned by
+  `test_a_bdi_carrying_other_strong_text_does_not_isolate`.
+- **Placeholders in attribute values are not reported** — `alt`, `title`, `placeholder`,
+  `aria-label`. The specification scopes the rule to text nodes. A false negative, and `dir="…"` is
+  separately BD-DIR-003's exemption, so the two rules do not disagree.
+- **CSS `unicode-bidi: isolate` is not recognised as isolation.** This rule's detection logic names
+  three mechanisms and that is not among them, and the MVP resolves no per-element CSS in any case
+  (standing limitation 1). A page isolating in CSS alone is reported.
+- **A `<bdo dir="…">` around a placeholder is not reported**, by design, until BD-MIX-005 exists to
+  report it properly. A known false negative with a named owner.
+- **A placeholder whose source form differs from its parsed form is skipped**, not reported at an
+  approximate position. BeautifulSoup decodes entities, so `{{ a &amp; b }}` in the file is
+  `{{ a & b }}` in the tree and no literal search can place it. A rule has no channel for a
+  diagnostic — `Rule.check` yields findings only — and a finding with no position would be worse
+  than none, which is the precedent BD-DIR-003 set.
+- **`<title>`, `<textarea>` and `<option>` are in scope but cannot take a wrapper**, since they
+  admit no child elements. The finding is still actionable: its suggestion names `dir` on the
+  element itself for `<textarea>` and `<option>`, and the isolate controls U+2068 FSI / U+2069 PDI
+  for `<title>`, where no markup is possible at all.
+- **Volume on templated left-to-right pages.** With no base-direction gate, an ordinary English
+  template yields one Warning per placeholder. Priced at `0.40` confidence rather than suppressed;
+  if a measured corpus shows the volume is unacceptable, the answer is the grouped reporting
+  [BD-CSS-001](#bd-css-001) already uses, not a silent change of scope.
 
 ---
 
@@ -914,6 +1212,13 @@ genuinely a visual question and belongs to the Phase 3 browser-based analysis (X
 
 - **Severity:** Warning · **Confidence:** high · **False-positive risk:** low
 - **Category:** `unicode-controls`
+- **Status: implemented** — `rules/unicode_controls.py` (`LegacyBidiControls`), 71 tests in
+  `tests/test_rule_bd_uni_001.py`, over the shared scanner in `context/control_scan.py`
+  (87 further tests in `tests/test_control_scan.py`)
+- **Literal codepoints only.** The escaped forms (`&#x202E;`, CSS `\202e`) are
+  [BD-UNI-002](#bd-uni-002)'s, whose limitations require them and which test plan EC-10 names as the
+  entity-decoding rule. This rule's own detection logic is specified against "raw file bytes,
+  decoded", so it is implemented against the decoded characters and nothing else.
 
 **Description.** The source contains U+202A LRE, U+202B RLE, U+202D LRO, U+202E RLO, or U+202C PDF.
 These are the legacy embedding and override controls; Unicode now directs authors to the isolate
@@ -930,6 +1235,21 @@ column, and codepoint name. Scan the whole file including attribute values and c
 **Limitations.** Legitimate in plain-text data not under the author's control. Content loaded from a
 database may carry them; in that case the finding is still informative but the fix is upstream.
 
+**Implementation notes.**
+
+- One finding per occurrence, located at the character itself, with its line, column, codepoint,
+  Unicode name and abbreviation — the three pieces of identity the detection logic asks for. The
+  abbreviation is read from the character's Unicode bidirectional class rather than a hand-kept
+  table: for U+202A–U+202E the class *is* the abbreviation (`LRE`, `RLE`, `PDF`, `LRO`, `RLO`).
+- Attribute values, comments, and `<script>`/`<style>` bodies are all scanned, as the detection
+  logic requires and test plan EC-11 confirms. This is why the rule reads raw source through
+  `context/control_scan.py` rather than the parse tree, which records no position for any string
+  and so cannot locate a control inside a comment.
+- Where the same character is also reported by [BD-UNI-002](#bd-uni-002), the finding's evidence
+  carries `escalatedByBdUni002: true` and the explanation says so, so the pair reads as one story
+  rather than two unexplained findings at one column. See the note under BD-UNI-002 on why both
+  rules report.
+
 ---
 
 <a id="bd-uni-002"></a>
@@ -937,6 +1257,15 @@ database may carry them; in that case the finding is still informative but the f
 
 - **Severity:** Error · **Confidence:** high · **False-positive risk:** low
 - **Category:** `unicode-controls` · **Security-relevant**
+- **Status: implemented** — `rules/unicode_controls.py` (`OverrideSpoofing`), 83 tests in
+  `tests/test_rule_bd_uni_002.py`, over the shared scanner in `context/control_scan.py`
+- **Both rules report a literal override.** BD-UNI-001 reports the occurrence at Warning and this
+  rule escalates the position at Error, so one U+202E in an `href` produces two findings with two
+  rule IDs. That is not duplication: FR-17 defines a duplicate as *the same rule* at one location,
+  and [BD-DIR-002](#bd-dir-002) and [BD-DIR-003](#bd-dir-003) already co-fire on a single `dir`
+  attribute where "both findings are true". Silencing BD-UNI-001 here would mean that disabling
+  BD-UNI-002 (FR-31) left the dangerous case reported by nobody. The two findings cross-reference
+  each other in their evidence.
 
 **Description.** U+202E RLO or U+202D LRO appears where it can make displayed text differ from the
 underlying text: inside an attribute value such as `href`, `src`, or `download`, inside a filename or
@@ -963,6 +1292,71 @@ so the intent is visible in the markup.
 `content` strings. False positives are conceivable in documentation *about* this attack — this
 document is itself a case in point, which the test corpus must account for by using escaped
 representations rather than literal controls where possible.
+
+**Implementation notes.**
+
+- **The four reporting contexts** are implemented as the detection logic lists them, most specific
+  first, and the chosen one is recorded as `reason` in the finding's evidence:
+  `attribute-value`, `comment`, `anchor-text`, `unbalanced-file`. So an override in an `href` is
+  reported as the attribute case even in a file that would also satisfy the catch-all.
+- **"An attribute value" means any attribute**, not only `href`, `src` and `download`. The
+  description introduces those three with "such as", and the detection logic is unqualified.
+- **"No other balanced bidi controls" — the fallback clause.** Stated in the order the code applies
+  it, because the negation is easy to invert when reading:
+
+  1. `has_balanced_controls()` calls a file **balanced** when all three hold: at least one
+     initiator/terminator pair matched, no initiator left open at the end, and no terminator seen
+     with nothing open. Isolates (U+2066–U+2068 ↔ U+2069) and embeddings (U+202A/B/D/E ↔ U+202C)
+     are counted on separate stacks, because they nest independently. A file with no bidi controls
+     at all is therefore **not** balanced — there is no matched pair.
+  2. The fallback fires on the **negation**: when the file is *not* balanced by that test, every
+     U+202E and U+202D in it is reported, whatever its position. A balanced file is judged by
+     position alone — attribute value, link label or comment — and an override elsewhere in it is
+     not reported.
+
+  So a lone unterminated override is reported wherever it sits, because it has no legitimate scope
+  to close; a terminated one in a file that is otherwise orderly is left alone.
+
+- **"Other" is read as whole-file, not as "excluding this override".** Balance is computed over the
+  entire file *including* the override being judged, which is the reading this implementation
+  follows and which was approved explicitly after an audit. The literal word "other" admits a second
+  reading — exclude the override under judgement and test only the rest of the file — and the two
+  disagree on exactly two cases:
+
+  | Case | Whole-file (implemented) | Excluding the override |
+  |---|---|---|
+  | Unterminated RLO **plus** a balanced RLI/PDI pair elsewhere | Reported — the RLO is still unclosed | Silent — another balanced pair exists |
+  | `RLO … PDF` balanced, alone, in plain text | Silent — deliberate, scoped use | Reported at **Error** |
+
+  The whole-file reading was chosen for two reasons. Reporting a correctly terminated `RLO … PDF`
+  in body text at Error would contravene NFR-01, which permits Error only where the logic can tell
+  a defect from a deliberate choice, and a terminated override in plain text is the textbook
+  deliberate choice. And an unrelated isolate pair elsewhere in a file must not excuse an unclosed
+  override, whose effect leaks to the end of its paragraph. Both cases are pinned by name in
+  `tests/test_rule_bd_uni_002.py`.
+- **Escaped forms matched:** `&#x202E;` / `&#X202E;` / `&#8238;` (and the U+202D equivalents)
+  anywhere in the file, and CSS `\202e` escapes inside a `<style>` body or a `style` attribute. A
+  backslash sequence anywhere else is a literal character, not an escape, and is not reported.
+- **Known limitation — balance is file-level, so one bad override contaminates the good ones.**
+  The fallback clause is written file-scoped ("in a *file* with no other balanced bidi controls"),
+  so the balance test is a property of the whole file and is applied uniformly to every override in
+  it. A file holding one correctly terminated `RLO … PDF` pair **and** one lone unterminated RLO is
+  not balanced, so *both* overrides are reported, including the deliberate one. The finding on the
+  terminated pair is a false positive, and the fix the report suggests — remove the control — is
+  wrong for it; the real fix is to terminate the other override. This follows from the
+  specification's own granularity rather than from the implementation, and it holds under either
+  reading of "other". Narrowing balance to a per-paragraph or per-text-node scope would fix it, and
+  is the natural thing to settle when [BD-UNI-003](#bd-uni-003) arrives, since that rule is
+  specified to count per scope for exactly this reason. Pinned by
+  `test_one_unbalanced_override_contaminates_a_balanced_one` so the behaviour cannot change
+  silently.
+- **Known false negative — CSS `content` in a balanced file.** The limitations above ask for
+  escapes in CSS `content` strings to be matched, and they are; but a `<style>` body is not one of
+  the four contexts the detection logic lists, so an escape there is reported only through the
+  catch-all clause. In a file that *does* use balanced controls elsewhere, an override escaped into
+  a `content` string is therefore missed. Adding a fifth context for rendered CSS strings would fix
+  it and is a candidate for the CSS-analysis phase; it is not added here because the detection
+  logic does not list it and this rule is an Error.
 
 ---
 

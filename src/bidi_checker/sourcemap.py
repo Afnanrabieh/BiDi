@@ -117,14 +117,23 @@ class SourceMap:
 
     # ------------------------------------------------------------------ tags
 
-    def find_tag(self, tag_name: str, from_line: int = 1) -> Span | None:
-        """Find the opening tag ``<tag_name ...>`` at or after ``from_line``.
+    def find_tag(
+        self, tag_name: str, from_line: int = 1, occurrence: int = 0
+    ) -> Span | None:
+        """Find an opening tag ``<tag_name ...>`` at or after ``from_line``.
 
         The span covers the whole opening tag, which may span lines.
+
+        ``occurrence`` selects among several tags of the same name: 0 is the
+        first at or after ``from_line``, 1 the next, and so on. A line can
+        hold more than one tag of a name, and the backends report only a
+        line, so the caller supplies the index -- see
+        :meth:`bidi_checker.context.analysis.AnalysisContext.tag_span`.
         """
         needle = "<" + tag_name.lower()
         pos = self._line_starts[from_line - 1]
         lowered = self.text.lower()
+        remaining = occurrence
         while True:
             start = lowered.find(needle, pos)
             if start == -1:
@@ -137,7 +146,10 @@ class SourceMap:
                 pos = after
                 continue
             end = self._tag_end(start)
-            return self._span(start, end)
+            if remaining == 0:
+                return self._span(start, end)
+            remaining -= 1
+            pos = after
 
     def _tag_end(self, start: int) -> int:
         """Return the offset just past the ``>`` closing the tag at ``start``.
@@ -159,6 +171,30 @@ class SourceMap:
                 return i + 1
             i += 1
         return n  # Unterminated tag: treat the rest of the file as the tag.
+
+    def find_text(self, needle: str, *, from_offset: int = 0) -> Span | None:
+        """Locate a literal string in the source at or after ``from_offset``.
+
+        Offset-based rather than line-based on purpose. The parser backends
+        record ``sourceline`` on elements but on **no string at all**, so a
+        text node has no position of its own and the only way to place one is
+        to search the raw text for it. A caller walking text nodes in document
+        order therefore owns a monotonic cursor and passes it here, which is
+        what keeps two identical placeholders on one line apart.
+
+        This method knows nothing about markup: an occurrence inside a
+        comment, an attribute value or a ``<script>`` body is as findable as
+        one in page text. Filtering those out is the caller's job, through
+        :func:`bidi_checker.context.control_scan.regions_of` -- see
+        ``context/interpolation.py``. Keeping the two separate is what stops
+        ``SourceMap`` growing a second opinion about HTML structure.
+        """
+        if not needle:
+            return None
+        index = self.text.find(needle, max(from_offset, 0))
+        if index == -1:
+            return None
+        return self._span(index, index + len(needle))
 
     # ------------------------------------------------------------ attributes
 
@@ -234,10 +270,17 @@ class SourceMap:
         return found
 
     def find_attribute(
-        self, tag_name: str, attr_name: str, from_line: int = 1
+        self,
+        tag_name: str,
+        attr_name: str,
+        from_line: int = 1,
+        occurrence: int = 0,
     ) -> Attribute | None:
-        """Locate an attribute of the next matching ``tag_name``."""
-        tag_span = self.find_tag(tag_name, from_line)
+        """Locate an attribute of a matching ``tag_name``.
+
+        ``occurrence`` is passed through to :meth:`find_tag`.
+        """
+        tag_span = self.find_tag(tag_name, from_line, occurrence)
         if tag_span is None:
             return None
         wanted = attr_name.lower()
@@ -246,16 +289,21 @@ class SourceMap:
                 return attr
         return None
 
-    def attribute_of(self, tag, attr_name: str) -> Attribute | None:
+    def attribute_of(
+        self, tag, attr_name: str, occurrence: int = 0
+    ) -> Attribute | None:
         """Locate an attribute of a BeautifulSoup ``Tag``.
 
         Uses only ``tag.sourceline``, never ``sourcepos``, because the two
         supported backends disagree about what ``sourcepos`` means.
+        ``occurrence`` distinguishes tags of the same name sharing that line.
         """
         line = getattr(tag, "sourceline", None)
         if line is None:
             return None
-        return self.find_attribute(tag.name, attr_name, from_line=line)
+        return self.find_attribute(
+            tag.name, attr_name, from_line=line, occurrence=occurrence
+        )
 
     # --------------------------------------------------------------- display
 

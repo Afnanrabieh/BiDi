@@ -8,7 +8,7 @@ The tool analyzes HTML and CSS source code to detect potential problems involvin
 
 The project particularly focuses on multilingual interfaces containing Arabic, Hebrew, English, and mixed-direction content, including interfaces generated with AI tools.
 
-> **Project status:** MVP development in progress. The Python analysis engine and its first end-to-end detection rule have been implemented. The final React + TypeScript + FastAPI web application is planned but not yet implemented.
+> **Project status:** MVP development in progress. The Python analysis engine and the first seven detection rules — the direction-declaration rules BD-DIR-001 to BD-DIR-004, the Unicode-control rules BD-UNI-001 and BD-UNI-002, and the mixed-content rule BD-MIX-002 — have been implemented end to end. The final React + TypeScript + FastAPI web application is planned but not yet implemented.
 
 ---
 
@@ -18,7 +18,7 @@ The project particularly focuses on multilingual interfaces containing Arabic, H
 - [Project Goals](#project-goals)
 - [Current Features](#current-features)
 - [How It Works](#how-it-works)
-- [Implemented Detection Rule](#implemented-detection-rule)
+- [Implemented Detection Rules](#implemented-detection-rules)
 - [Technology Stack](#technology-stack)
 - [Project Structure](#project-structure)
 - [Getting Started](#getting-started)
@@ -80,7 +80,7 @@ What works today:
 - **Offline by design** — the analyzer never fetches a remote URL.
 - **In-source suppression** — a reviewed false positive can be silenced at its line with a `<!-- bidi-check-disable-next-line RULE-ID -->` comment.
 
-What is documented but not yet implemented: 24 further detection rules, CSS cascade analysis, and the web interface. See [Development Roadmap](#development-roadmap).
+What is documented but not yet implemented: 20 further detection rules, CSS cascade analysis, and the web interface. See [Development Roadmap](#development-roadmap).
 
 ## How It Works
 
@@ -104,7 +104,109 @@ Two details are worth highlighting, because they shape the whole design:
 
 Each rule receives a parsed document and returns findings. Adding a rule means writing one class with a `check()` method and registering it; parsing, position lookup, and reporting are shared.
 
-## Implemented Detection Rule
+## Implemented Detection Rules
+
+Seven of the 25 specified rules are built: four of the five direction-declaration rules, two of
+the four Unicode-control rules, and one of the five mixed-content rules. Each is specified in full,
+with its limitations, in [DETECTION_RULES.md](docs/DETECTION_RULES.md).
+
+| ID | Name | Severity | Tests |
+|---|---|---|---|
+| BD-DIR-001 | Missing `dir` on `<html>` with RTL content | Error | 80 |
+| BD-DIR-002 | `dir` contradicts `lang` | Error | 61 |
+| BD-DIR-003 | Invalid `dir` value | Error | 102 |
+| BD-DIR-004 | Direction declared below `<html>` only | Warning | 83 |
+| BD-UNI-001 | Deprecated embedding/override control characters | Warning | 71 |
+| BD-UNI-002 | Override controls spoofing display order | Error | 83 |
+| BD-MIX-002 | Unknown-direction interpolated value not isolated | Warning | 142 |
+
+### BD-DIR-001 — Missing `dir` on `<html>` with RTL content
+
+**Severity:** Error · **Confidence:** high · **False-positive risk:** low
+
+The document's text is predominantly right-to-left, but the root element declares no base direction,
+so the browser falls back to left-to-right.
+
+**Problematic:**
+
+```html
+<html lang="ar">
+  <body><h1>حجز موعد</h1></body>
+</html>
+```
+
+**Correct:**
+
+```html
+<html lang="ar" dir="rtl">
+  <body><h1>حجز موعد</h1></body>
+</html>
+```
+
+**How it is detected:** visible text is classified by Unicode bidi class. The strong right-to-left
+characters must number at least three *and* form a strict majority of all strong characters before
+the rule speaks.
+
+**Deliberately not reported:**
+
+- Text already inside an element that declares its own `dir` — on `<body>`, or on a wrapper. The
+  direction is declared, just not on the root, which is BD-DIR-004's concern at Warning severity.
+- A base direction set in CSS on `html`, `:root`, or `body`, whether in a `<style>` element or a
+  `style` attribute.
+- An English page quoting a short Arabic or Hebrew phrase — its root should stay `ltr`. On a *very
+  short* English page this protection can fail; see the measured limitation below.
+- A page whose only right-to-left characters are the **invisible** directional marks. U+200F and
+  U+061C carry strong bidi classes, so a naive check reports a purely English page.
+- Right-to-left text that appears only in `<script>`, `<style>`, a comment, or an attribute value.
+- A fragment with no `<html>` element at all.
+
+**Known limitations, measured.** One false positive comes from the unresolved cascade: a page that
+declares its direction only in an external stylesheet is reported, because the MVP does not load
+`<link>`ed CSS. The others come from the measure itself. Because the share is counted over
+*characters*, it weighs each language by how much room its text takes rather than by how much of the
+page is written in it, and it therefore fails in **both** directions: an Arabic page carrying Latin
+brand names measures a share of `0.41` and is **missed**, while a short English page carrying Arabic
+personal names measures `0.52` and is **wrongly reported**.
+
+An experiment compared six candidate measures against a 30-page labelled corpus and found that
+counting *text runs* instead of characters scores better on that corpus (precision `1.000` against
+`0.900`, recall `0.846` against `0.692`). **It has not been adopted**: the production rule still
+counts characters, both thresholds are unchanged, and 30 hand-written pages are not evidence about
+real web pages. A corpus of at least 100 labelled pages including real ones is the condition for
+changing it. See [EXPERIMENT_BD-DIR-001.md](docs/EXPERIMENT_BD-DIR-001.md) and
+[DETECTION_RULES.md](docs/DETECTION_RULES.md).
+
+### BD-DIR-003 — Invalid `dir` value
+
+**Severity:** Error · **Confidence:** high · **False-positive risk:** low
+
+`dir` accepts only `ltr`, `rtl`, and `auto`. A browser silently ignores anything else and falls back
+to inheritance, so the author believes a direction is set when it is not and nothing in the rendered
+page says otherwise.
+
+**Problematic:**
+
+```html
+<div dir="right">نص عربي</div>
+<div dir="">نص عربي</div>
+```
+
+**Correct:**
+
+```html
+<div dir="rtl">نص عربي</div>
+```
+
+**How it is detected:** every `dir` attribute's value is lowercased and compared against the three
+keywords. Where the intent is obvious the finding names the correction — `right` → `rtl`,
+`left` → `ltr`, `automatic` → `auto` — and where it is not, it lists the three keywords rather than
+guessing.
+
+**Deliberately not reported:**
+
+- `dir="RTL"` and `dir="Auto"` — the match is ASCII case-insensitive, so these are valid.
+- A template placeholder such as `dir="{{ direction }}"` or `dir="${dir}"` — the value a browser
+  sees is substituted server-side and the tool cannot read it.
 
 ### BD-DIR-002 — `dir` contradicts `lang`
 
@@ -144,7 +246,112 @@ A finding that survives all of that can still be wrong in a way only the author 
 
 A comment that names an unknown rule, or that matches no finding, is reported as a diagnostic rather than quietly doing nothing.
 
-The full specification, including its known limitations, is in [DETECTION_RULES.md](docs/DETECTION_RULES.md). That document also specifies the other 24 rules planned for the MVP, across five categories: direction declarations, direction inheritance, mixed-direction text, physical CSS properties, and suspicious Unicode bidi control characters.
+### BD-UNI-001 — Deprecated embedding/override control characters
+
+**Severity:** Warning · **Confidence:** high · **False-positive risk:** low
+
+The five legacy bidi controls — U+202A LRE, U+202B RLE, U+202C PDF, U+202D LRO, U+202E RLO — let an
+embedded run reorder the text around it, and Unicode now directs authors to the isolate controls
+instead. They are invisible in an editor and nest fragilely, so one unterminated control silently
+reorders every paragraph that follows it.
+
+**Problematic:** `<p>النص\u202Breversed text\u202C</p>`
+
+**Correct:** `<p>النص<bdi>embedded text</bdi></p>`, or the isolate controls if markup is unavailable.
+
+**How it is detected:** the raw decoded source is scanned for the five codepoints — the whole file,
+including attribute values, comments, and `<script>` and `<style>` bodies. Each occurrence is
+reported at its own line and column with its codepoint, Unicode name, and abbreviation.
+
+**Deliberately not reported:**
+
+- The isolate controls U+2066–U+2069, which are the recommended fix.
+- The invisible marks LRM, RLM and ALM — those belong to BD-UNI-004.
+- Escaped forms such as `&#x202E;`, which belong to BD-UNI-002.
+
+### BD-UNI-002 — Override controls spoofing display order
+
+**Severity:** Error · **Confidence:** high · **False-positive risk:** low · **Security-relevant**
+
+An override forces characters into one direction regardless of their own, so what a reader sees is
+not what the machine uses. In a filename, a link, or a comment this is the mechanism behind
+filename spoofing and the "Trojan Source" class of attacks.
+
+**Problematic:**
+
+```html
+<a href="/files/invoice\u202Efdp.exe">invoice\u202Efdp.exe</a>
+```
+
+That displays as `invoice.pdf` and downloads an executable.
+
+**Correct:** remove the control. If a reversed display is genuinely wanted, use `<bdo dir="rtl">`,
+which puts the intent in the markup where a reviewer can see it.
+
+**How it is detected:** U+202E and U+202D are reported in four positions — inside an attribute
+value, inside a link's visible label, inside a comment, or anywhere in a file that uses no balanced
+bidi controls of its own. The escaped forms are matched too: `&#x202E;`, `&#8238;` and their U+202D
+equivalents anywhere, and CSS `\202e` escapes inside a `<style>` body or a `style` attribute.
+
+This rule is an Error because the risk does not depend on design intent. BD-UNI-001 also reports a
+literal override, at Warning, and the two findings cross-reference each other — one names the
+deprecated character, the other the position that makes it dangerous.
+
+**Deliberately not reported:**
+
+- The embeddings LRE, RLE and PDF, which cannot spoof: only an override can.
+- A *balanced* override in ordinary body text, which is deliberate, scoped use.
+- Prose and code samples that merely name the controls, which is why this README writes them as
+  `\u202E` rather than as the character itself.
+
+### BD-MIX-002 — Unknown-direction interpolated value not isolated
+
+**Severity:** Warning · **Confidence:** medium · **False-positive risk:** low
+
+A template placeholder sits in page text with nothing isolating it. What gets substituted — a user
+name, a city, a product title — may read left-to-right or right-to-left, and the author cannot know
+which, so the punctuation beside it moves to the wrong end of the sentence for some users' data and
+not others'. This is the defect `<bdi>` was added to HTML for, and it survives review precisely
+because it is invisible for whoever wrote the page.
+
+**Problematic:**
+
+```html
+<p dir="rtl">أهلاً، {{ userName }}! لديك 3 رسائل.</p>
+```
+
+**Correct:**
+
+```html
+<p dir="rtl">أهلاً، <bdi>{{ userName }}</bdi>! لديك 3 رسائل.</p>
+```
+
+**How it is detected:** seven interpolation syntaxes are matched in text nodes — `{{ … }}`,
+`{ … }`, `${ … }`, `%s`, `%(name)s`, `<%= … %>`, `{% … %}` — using the same pattern list that
+exempts a templated `dir` attribute under BD-DIR-003. A placeholder counts as isolated when isolate
+controls enclose it *at its own offset*, or when its nearest `<bdi>` or `dir`-carrying ancestor is
+not also carrying the surrounding sentence. That last condition is the one the specification does
+not state and the rule cannot work without: the incorrect example above sits inside a `<p>` that
+carries `dir="rtl"`, so a literal reading of "enclosed by an element with an explicit `dir`" would
+exempt the rule's own worked example. The wrapper's whole isolation scope is therefore measured,
+with nested isolated descendants and every placeholder removed first.
+
+The finding points at the placeholder, not at the element — which needed new infrastructure, because
+no parser backend records a position for a *string*.
+
+**Deliberately not reported:**
+
+- Placeholders in attribute values, in comments, and in `<script>` or `<style>` bodies.
+- A placeholder wrapped in `<bdi>`, in an element with `dir="ltr"`, `dir="rtl"` or `dir="auto"`, or
+  in isolate controls.
+- A `<bdo dir="…">`, which does isolate; choosing it where `<bdi>` was meant belongs to BD-MIX-005.
+
+It reports on left-to-right pages too, at `0.40` confidence instead of `0.60`, because an
+right-to-left name inside an English sentence is half of the defect. A placeholder named `count`,
+`total`, `num`, `qty`, `index` or `id` has its confidence lowered again — never suppressed, since
+the tool cannot read the substituted value's type.
+
+The full specification, including each rule's known limitations, is in [DETECTION_RULES.md](docs/DETECTION_RULES.md). That document also specifies the other 18 rules planned for the MVP, across five categories: direction declarations, direction inheritance, mixed-direction text, physical CSS properties, and suspicious Unicode bidi control characters.
 
 ## Technology Stack
 
@@ -152,7 +359,7 @@ The full specification, including its known limitations, is in [DETECTION_RULES.
 |---|---|---|
 | Analysis engine | Python 3.11+ | Implemented |
 | HTML parsing | BeautifulSoup 4 (`html.parser` backend) | Implemented |
-| CSS parsing | tinycss2 | Verified, not yet used by a rule |
+| CSS parsing | tinycss2 | Used by BD-DIR-001 to read in-document `<style>`; the CSS rules are not yet built |
 | Command-line interface | `argparse` (standard library) | Implemented |
 | Unit and integration tests | pytest | Implemented |
 | Linting | Flake8 | Implemented |
@@ -171,16 +378,17 @@ BiDi/
 │   ├── DETECTION_RULES.md        All 25 MVP rules, in full
 │   ├── TEST_PLAN.md              Testing strategy and test cases
 │   ├── ARCHITECTURE.md           Components, data flow, report schemas
-│   └── SPIKE_RESULTS.md          Parser evaluation and measured findings
+│   ├── SPIKE_RESULTS.md          Parser evaluation and measured findings
+│   └── EXPERIMENT_BD-DIR-001.md  Measured comparison of six predominance measures
 ├── src/bidi_checker/             The analysis engine
 │   ├── cli.py                    Command-line entry point
 │   ├── analyzer.py               Pipeline orchestration
 │   ├── loader.py                 File discovery and decoding
-│   ├── sourcemap.py              Exact attribute positions in the raw source
+│   ├── sourcemap.py              Exact attribute and text positions in the raw source
 │   ├── console.py                UTF-8 terminal output
-│   ├── context/                  Parsed document, Unicode and language analysis
+│   ├── context/                  Parsed document, Unicode, language and placeholder analysis
 │   ├── model/                    Finding, Location, Report, Severity
-│   ├── rules/                    Rule protocol, registry, and BD-DIR-002
+│   ├── rules/                    Rule protocol, registry, and the BD-DIR-*, BD-UNI-* and BD-MIX-* rules
 │   └── reporting/                Text and JSON reporters
 ├── tests/                        Test suite
 │   └── fixtures/
@@ -303,13 +511,15 @@ Each finding is reported with its rule, severity, confidence, exact location, re
 
 Arabic and Hebrew are written as real UTF-8 characters rather than escape sequences. The complete schema is documented in [ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
+The `selector` names the element itself, not just its shape. Each step counts only preceding siblings with the same tag name, as CSS `:nth-of-type()` does, so four identical `<li>` rows are reported as `li:nth-of-type(1)` through `li:nth-of-type(4)`. An earlier version located each element with BeautifulSoup's markup-based equality, so identical rows (a templated list, typically) all reported `li:nth-of-type(1)`. Their line and column were still right, but the selector could not tell them apart. Positions are now matched by object identity, and `tests/test_selector_positions.py` checks every produced selector by running it back through a CSS engine and requiring that it select exactly the element it was made for.
+
 ## Running Tests
 
 ```bash
 pytest
 ```
 
-The suite currently reports **324 passing tests and 1 documented expected failure**. The expected failure records a real limitation of an optional parser backend, which miscounts the first line when the file begins with a byte-order mark; it is marked strictly, so it will be reported if that behaviour ever changes.
+The suite currently reports **1,224 passing tests and 1 documented expected failure**. The expected failure records a real limitation of an optional parser backend, which miscounts the first line when the file begins with a byte-order mark; it is marked strictly, so it will be reported if that behaviour ever changes.
 
 Linting:
 
@@ -326,7 +536,11 @@ Tests cover character classification, language-direction resolution, source posi
 - [x] MVP requirements, detection rules, test plan, and architecture documented
 - [x] Parser evaluation and source-position prototype
 - [x] First end-to-end detection rule, from file to report
-- [ ] The remaining 24 documented detection rules
+- [x] The direction-declaration rules BD-DIR-001 and BD-DIR-003
+- [x] The Unicode-control rules BD-UNI-001 and BD-UNI-002, over a shared raw-source scanner
+- [x] BD-DIR-004, closing the gap BD-DIR-001 deliberately left
+- [x] BD-MIX-002, the first mixed-content rule, over a placeholder locator for text nodes
+- [ ] The remaining 18 documented detection rules, starting with BD-INH-002 and BD-MIX-001
 - [ ] CSS analysis, including physical-property rules
 
 **Phase 2 — Web application**
@@ -349,8 +563,9 @@ Tests cover character classification, language-direction resolution, source posi
 
 These are stated openly rather than discovered later:
 
-- **One rule is implemented.** The other 24 are specified in the documentation but not yet in the code.
-- **The CSS cascade is not resolved.** A `direction` property in a stylesheet is not yet traced to the elements it affects.
+- **Seven rules are implemented.** The other 18 are specified in the documentation but not yet in the code. The gap this list used to describe — markup declaring its direction on `<body>` rather than `<html>` producing no finding at all — is now closed by BD-DIR-004. One related gap remains open by decision: `dir="auto"` below the root has the same root-level defect and is not reported, because `auto` makes no directional claim of its own.
+- **The CSS cascade is not resolved.** A `direction` property in a stylesheet is not yet traced to the elements it affects, and stylesheets referenced by `<link>` are not loaded. BD-DIR-001 reads a page's own `<style>` elements so that it does not report a direction that *is* declared, but a page declaring its direction only in an external stylesheet is still reported.
+- **BD-DIR-001 decides "predominantly right-to-left" by counting characters**, which weighs each language by the room its text takes rather than by how much of the page it writes. It fails both ways: an Arabic page full of Latin brand names is missed, and a short English page full of Arabic names is wrongly reported. A measure counting *text runs* scored better on a 30-page experimental corpus but **has not been adopted** — see [EXPERIMENT_BD-DIR-001.md](docs/EXPERIMENT_BD-DIR-001.md), which also states why 30 pages are not enough to justify the change.
 - **JavaScript is not executed.** Direction set at runtime is invisible to the tool.
 - **The rendered page is not inspected.** Problems that only appear after layout cannot be detected yet; that is the purpose of Phase 3.
 - **Column numbers are approximate in malformed markup.** Positions are recovered from the raw source, so badly broken HTML can shift them.
@@ -366,6 +581,7 @@ These are stated openly rather than discovered later:
 | [TEST_PLAN.md](docs/TEST_PLAN.md) | Testing strategy, character and direction test cases, corpora, coverage targets |
 | [ARCHITECTURE.md](docs/ARCHITECTURE.md) | Component design, data flow, JSON report schema, phasing, risk register |
 | [SPIKE_RESULTS.md](docs/SPIKE_RESULTS.md) | Measured parser comparison and the technical findings behind the design decisions |
+| [EXPERIMENT_BD-DIR-001.md](docs/EXPERIMENT_BD-DIR-001.md) | Measured comparison of six ways to decide whether a page is predominantly right-to-left; a recommendation, not an adopted change |
 
 ---
 

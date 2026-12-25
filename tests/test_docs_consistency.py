@@ -63,9 +63,22 @@ def test_every_rule_documented_as_implemented_is_registered(rules_doc):
     )
 
 
-def test_the_vertical_slice_implements_exactly_one_rule():
-    """Phase 1 scope: BD-DIR-002 only. Fails if a rule is added silently."""
-    assert [rule.rule_id for rule in all_rules()] == ["BD-DIR-002"]
+def test_the_registered_rule_set_is_exactly_the_implemented_one():
+    """Current scope: four direction-declaration rules, two Unicode-control
+    rules and one mixed-content rule built so far.
+
+    Fails if a rule is added or removed without the documentation and this
+    list being updated with it.
+    """
+    assert [rule.rule_id for rule in all_rules()] == [
+        "BD-DIR-001",
+        "BD-DIR-002",
+        "BD-DIR-003",
+        "BD-DIR-004",
+        "BD-MIX-002",
+        "BD-UNI-001",
+        "BD-UNI-002",
+    ]
 
 
 # --------------------------------------------------------- rule declarations
@@ -93,11 +106,33 @@ def test_rule_ids_follow_the_documented_naming_scheme():
         assert re.fullmatch(r"BD-[A-Z]+-\d{3}", rule.rule_id), rule.rule_id
 
 
-def test_severity_matches_the_documented_severity(rules_doc):
-    """BD-DIR-002 is documented as Error; the code must agree."""
-    section = rules_doc.split('<a id="bd-dir-002"></a>', 1)[1]
+@pytest.mark.parametrize(
+    "rule_id", [rule.rule_id for rule in all_rules()]
+)
+def test_severity_matches_the_documented_severity(rules_doc, rule_id):
+    """Each rule's severity in code must match its specification."""
+    anchor = f'<a id="{rule_id.lower()}"></a>'
+    section = rules_doc.split(anchor, 1)[1]
     header = section.split("**Description.**", 1)[0]
-    assert "**Severity:** Error" in header
 
-    rule = next(r for r in all_rules() if r.rule_id == "BD-DIR-002")
-    assert rule.default_severity is Severity.ERROR
+    rule = next(r for r in all_rules() if r.rule_id == rule_id)
+    documented = {
+        Severity.ERROR: "**Severity:** Error",
+        Severity.WARNING: "**Severity:** Warning",
+        Severity.SUGGESTION: "**Severity:** Suggestion",
+        Severity.VISUAL_REVIEW: "**Severity:** Visual Review",
+    }[rule.default_severity]
+    assert documented in header, (
+        f"{rule_id} is {rule.default_severity.value} in code; "
+        f"the documented severity differs"
+    )
+
+
+@pytest.mark.parametrize(
+    "rule_id", [rule.rule_id for rule in all_rules()]
+)
+def test_every_registered_rule_is_documented_as_implemented(
+    rules_doc, rule_id
+):
+    """The other direction of the status check: no silent implementation."""
+    assert rule_id in documented_as_implemented(rules_doc)

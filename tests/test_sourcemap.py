@@ -232,3 +232,51 @@ def test_crlf_source_reports_the_same_columns_as_lf(incorrect_html):
         incorrect_html.replace("\n", "\r\n")
     ).find_attribute("html", "dir")
     assert (lf.full.line, lf.full.column) == (crlf.full.line, crlf.full.column)
+
+
+# ------------------------------------------------------------- find_text
+
+
+def test_find_text_locates_a_literal_string():
+    source = "<p>Hello {{ userName }}</p>"
+    span = SourceMap(source).find_text("{{ userName }}")
+    assert (span.line, span.column) == (1, source.index("{{") + 1)
+    assert span.text == "{{ userName }}"
+
+
+def test_find_text_returns_none_when_absent():
+    assert SourceMap("<p>Hello</p>").find_text("{{ x }}") is None
+
+
+def test_find_text_returns_none_for_an_empty_needle():
+    assert SourceMap("<p>Hello</p>").find_text("") is None
+
+
+def test_find_text_starts_at_the_given_offset():
+    source = "<p>{{ x }}</p>\n<p>{{ x }}</p>\n"
+    source_map = SourceMap(source)
+    first = source_map.find_text("{{ x }}")
+    assert first.line == 1
+    offset = source_map.offset_of(first.line, first.column)
+    second = source_map.find_text("{{ x }}", from_offset=offset + 1)
+    assert second.line == 2
+
+
+def test_find_text_spans_the_whole_needle_inclusively():
+    source = "<p>{{ x }}</p>"
+    span = SourceMap(source).find_text("{{ x }}")
+    assert span.end_column - span.column + 1 == len("{{ x }}")
+    assert span.is_single_line
+
+
+def test_find_text_counts_columns_in_characters_on_an_arabic_line():
+    source = f"<p>{ARABIC} {{{{ userName }}}}</p>"
+    span = SourceMap(source).find_text("{{ userName }}")
+    assert span.column == source.index("{{") + 1
+
+
+def test_find_text_does_not_filter_by_markup_region():
+    """The method is deliberately markup-blind; callers filter."""
+    source = "<!-- {{ x }} --><p>{{ x }}</p>"
+    span = SourceMap(source).find_text("{{ x }}")
+    assert span.column == source.index("{{") + 1

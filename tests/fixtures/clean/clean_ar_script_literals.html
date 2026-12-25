@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Script literals</title>
+    <style>
+        /* حجز موعد: an Arabic comment inside CSS is not page content. */
+        .label { margin-block-start: 8px; }
+    </style>
+</head>
+<body>
+    <p>Nothing on this page is rendered right-to-left.</p>
+    <script>
+        const label = "حجز موعد";
+        const other = "קביעת תור";
+        document.title = label + other;
+    </script>
+</body>
+</html>

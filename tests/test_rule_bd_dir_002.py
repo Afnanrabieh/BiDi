@@ -18,6 +18,18 @@ def findings_for(source: str, path: str = "page.html"):
     return analyze_source(source, path).findings
 
 
+def rule_findings_for(source: str, rule_id: str = RULE_ID):
+    """Only one rule's findings.
+
+    Needed where a fixture deliberately triggers a *different* rule, so the
+    whole-report assertion would say nothing about this one. Used by the
+    hand-off tests below, where BD-DIR-003 is expected to speak instead.
+    """
+    return tuple(
+        f for f in findings_for(source) if f.rule_id == rule_id
+    )
+
+
 def only_finding(source: str, path: str = "page.html"):
     found = findings_for(source, path)
     assert len(found) == 1, f"expected exactly one finding, got {found}"
@@ -146,7 +158,12 @@ def test_no_finding_when_both_are_absent():
 
 def test_no_finding_for_an_empty_attribute_value():
     assert findings_for('<html lang="" dir="ltr"></html>') == ()
-    assert findings_for('<html lang="ar" dir=""></html>') == ()
+    # dir="" is invalid, so BD-DIR-003 reports it; this rule must not, as an
+    # empty value makes no directional claim for lang to contradict.
+    assert rule_findings_for('<html lang="ar" dir=""></html>') == ()
+    assert [
+        f.rule_id for f in findings_for('<html lang="ar" dir=""></html>')
+    ] == ["BD-DIR-003"]
 
 
 def test_attributes_on_different_elements_do_not_combine():
@@ -165,9 +182,17 @@ def test_dir_auto_is_not_a_contradiction():
 
 
 def test_invalid_dir_values_are_left_to_bd_dir_003():
+    """An invalid value is not a contradiction; it is BD-DIR-003's defect.
+
+    Now that BD-DIR-003 is implemented the hand-off is observable: this rule
+    stays silent and that one speaks.
+    """
     for value in ("right", "left", "RTL-ish", "1"):
         source = f'<html lang="ar" dir="{value}"></html>'
-        assert findings_for(source) == (), value
+        assert rule_findings_for(source) == (), value
+        assert [f.rule_id for f in findings_for(source)] == [
+            "BD-DIR-003"
+        ], value
 
 
 def test_dir_value_is_matched_case_insensitively():

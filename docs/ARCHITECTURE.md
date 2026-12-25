@@ -457,7 +457,7 @@ BiDi/
 ├── spike/run_spike.py              ✅ spike evidence script
 ├── src/bidi_checker/
 │   ├── __init__.py                 ✅
-│   ├── sourcemap.py                ✅ attribute-level positions
+│   ├── sourcemap.py                ✅ attribute-level positions, find_text
 │   ├── console.py                  ✅ UTF-8 output (FR-25)
 │   ├── cli.py                      ✅
 │   ├── loader.py                   ✅
@@ -467,15 +467,22 @@ BiDi/
 │   ├── context/      analysis.py              ✅
 │   │                 language.py              ✅ lang -> direction
 │   │                 unicode_bidi.py          ✅ bidi-class classification
-│   │                 direction.py  text_runs.py
+│   │                 inline_css.py            ✅ CSS direction on html/:root/body
+│   │                 templating.py            ✅ template interpolation syntaxes
+│   │                 control_scan.py          ✅ bidi controls + markup regions
+│   │                 direction.py             ✅ declaration placement + text share
+│   │                 interpolation.py         ✅ placeholder locating + merging
+│   │                 text_runs.py
 │   ├── rules/        base.py                  ✅ rule protocol
 │   │                 registry.py              ✅
-│   │                 direction.py             ✅ BD-DIR-002 only
-│   │                 inheritance.py  mixed.py
-│   │                 physical_css.py  unicode_controls.py
+│   │                 direction.py             ✅ BD-DIR-001, 002, 003, 004
+│   │                 unicode_controls.py      ✅ BD-UNI-001, 002
+│   │                 mixed.py                 ✅ BD-MIX-002
+│   │                 inheritance.py
+│   │                 physical_css.py
 │   ├── model/        finding.py  report.py  severity.py   ✅
 │   └── reporting/    json_report.py  text_report.py       ✅
-├── tests/                          ✅ 324 passing, 1 strict xfail
+├── tests/                          ✅ 1224 passing, 1 strict xfail
 │   ├── conftest.py                 ✅
 │   ├── test_parser_backends.py     ✅
 │   ├── test_css_positions.py       ✅
@@ -483,7 +490,17 @@ BiDi/
 │   ├── test_console_encoding.py    ✅
 │   ├── test_unicode_bidi.py        ✅
 │   ├── test_language_direction.py  ✅
+│   ├── test_rule_bd_dir_001.py     ✅
 │   ├── test_rule_bd_dir_002.py     ✅
+│   ├── test_rule_bd_dir_003.py     ✅
+│   ├── test_control_scan.py        ✅
+│   ├── test_rule_bd_uni_001.py     ✅
+│   ├── test_rule_bd_uni_002.py     ✅
+│   ├── test_context_direction.py   ✅
+│   ├── test_rule_bd_dir_004.py     ✅
+│   ├── test_interpolation.py       ✅
+│   ├── test_rule_bd_mix_002.py     ✅
+│   ├── test_selector_positions.py  ✅
 │   ├── test_json_report.py         ✅
 │   ├── test_cli.py                 ✅
 │   ├── test_suppression.py         ✅
@@ -499,6 +516,93 @@ text and is used by both the HTML and CSS sides. HTML parsing currently lives in
 `context/analysis.py` rather than a separate `parsing/` package: with one parser call and no CSS
 rules yet, a dedicated package would be structure without content. It should be split out when the
 CSS rules arrive.
+
+**On `context/control_scan.py`, the second lexer.** The Unicode-control rules read raw source
+through a small markup lexer of their own rather than through `AnalysisContext.soup`, and that
+duplication is deliberate. BD-UNI-001 is specified to scan "the whole file including attribute
+values and comments", and BD-UNI-002 fires only in positions — an attribute value, a comment, the
+text of an `<a>` — so both need two things BeautifulSoup cannot give: a position for a comment, and
+the question "what kind of markup is this offset inside?". BeautifulSoup records `sourceline` on
+elements but on no string, so a control inside a comment is unreachable through the tree at any
+position at all. The lexer answers the location question and nothing else: it tracks element
+nesting only to the depth BD-UNI-002 needs, degrades to plain text on malformed markup rather than
+raising (NFR-03), and never becomes the structural authority — `soup` stays that for every other
+purpose. BD-UNI-003 and BD-UNI-004 will reuse it, and BD-UNI-003's per-text-node scoping is the
+reason the lexer reports regions rather than a flat offset list.
+
+**On `context/interpolation.py`, and why BD-MIX-002 reads both the tree and the lexer.** The rule
+needs two things that live on opposite sides of that split: the `dir` and `<bdi>` chain above a
+placeholder, which only `soup` knows, and a *position* for a text node, which the tree does not
+have at all — BeautifulSoup records `sourceline` on elements and on no string. So the rule walks
+`soup` for structure and locates each placeholder by searching the raw source
+(`SourceMap.find_text`), checking every candidate offset against the lexer's regions so that an
+identical placeholder in a comment, an attribute value or a `<script>` body is never the occurrence
+reported. `SourceMap.find_text` is deliberately markup-blind and the filtering sits in
+`context/interpolation.py`: keeping them apart is what stops `SourceMap` acquiring a second opinion
+about HTML structure, and it needed no change to `Region` or `Occurrence`. The remaining BD-MIX
+rules want exactly the same pairing, so the locator is shared infrastructure rather than part of
+the rule.
+
+**On `selector_for`, and the cost of naming an element.** Every finding carries a CSS path (FR-14),
+built by walking from the element to the root and asking, at each step, which `:nth-of-type` position
+the element holds among its same-name siblings. That question was answered per call, by rebuilding
+the parent's same-name child list with `find_all(name, recursive=False)` and then locating the
+element in it. Both halves are linear in the size of the group, so naming *N* findings in a parent
+holding *N* same-name children cost O(N²) — and a parent holding thousands of same-name children is
+not a contrived shape, it is what a templated list renders to.
+
+This went unnoticed while every rule reported at most once or twice per document. BD-MIX-002 reports
+once per placeholder, which made it visible immediately: on a 500 KB page of 4,700 templated rows,
+`cProfile` attributed 35.5 of the run's 37.5 seconds to `selector_for`, 30.2 of them inside
+BeautifulSoup's `_find_all`. The same page with the rule disabled took 0.36 seconds, which located
+the cost outside the new rule.
+
+The fix is to index the positions of one parent's same-name children **once** and cache the result
+against `(id(parent), name)` on the context, alongside the `_same_line_tags` index that already works
+this way and is safe for the same reason: the parsed tree is never modified during a run, and every
+tag the cache keys stays reachable from `soup`, so no object is freed and no `id` is reused. Naming
+*N* findings is now O(N) overall, and the 500 KB page analyses in **1.06 seconds** against NFR-04's
+indicative two-second target, down from 5.40. `selector_for` fell from 35.5 s to 0.16 s of profiled
+time and is no longer a hotspot; what remains is BD-MIX-002's own linear work.
+
+**The positions are by identity — a correction made after the optimisation.** The original located
+the element with `list.index`, which compares by `==`, and BeautifulSoup compares tags
+*structurally*. So a row of byte-identical siblings all reported `:nth-of-type(1)`: each child took the
+position of the first sibling equal to it. The optimisation kept that defect on purpose, so that a
+performance change would not also change output (it grouped equal tags through a signature and
+confirmed them with `==`). It was then corrected as a change of its own: `_index_siblings` now
+enumerates the group once and records each child's own position against its `id`, which follows CSS
+`:nth-of-type()` exactly (one plus the number of preceding element siblings with the same name). The
+signature and `==` machinery went with it. The cache, its `(id(parent), name)` key and the single pass
+per group are unchanged, so naming stays O(N).
+
+This matters for finding locations, and not only in contrived input. Identical siblings are what a
+templated list renders to, and BD-MIX-002 reports once per placeholder: on a page of 4,700 identical
+rows, all 4,700 findings carried the *same* selector, which named a shape rather than an element. The
+line and column were right, but the selector was the half a report reader or a future web interface
+would use to find the element in the DOM. The selector string is display-only: deduplication keys on
+rule, file, line and column, so no finding was gained or lost by the fix.
+
+`tests/test_selector_positions.py` now checks the intended behaviour against two oracles, neither of
+which shares code with the index. The first is a reference written straight from the CSS definition,
+counting preceding same-name siblings per call. The second runs every produced selector through
+soupsieve, BeautifulSoup's own CSS engine, and requires that it select exactly one element, the one
+it was made for, compared by identity. Run against the old equality-based index, 44 of the module's 74
+tests fail.
+
+Measured after the fix (median of nine interleaved runs, old and new index on the same pages and the
+same interpreter, Python 3.14.4):
+
+| Page | End-to-end, before | After | `selector_for` over every element, before | After |
+|---|---:|---:|---:|---:|
+| 2,000 flat placeholders (91 KB) | 0.231 s | 0.216 s | 7.9 ms | 3.5 ms |
+| 4,700 flat placeholders (215 KB) | 0.543 s | 0.506 s | 22.6 ms | 8.7 ms |
+| 3,000 placeholders in sections of 10 (146 KB) | 0.363 s | 0.352 s | 16.4 ms | 8.5 ms |
+| 4,700 identical rows (193 KB) | 0.506 s | 0.500 s | 22.3 ms | 8.4 ms |
+
+The fix is slightly faster, not slower, because hashing each sibling's text and comparing subtrees
+are no longer needed. These pages are synthetic and smaller than the 500 KB page measured above, so
+their absolute times are not comparable with its 1.06 seconds. Only the before/after pairs are.
 
 **On the existing files.** `checker/checker.py` is empty. Per the approved decision, it is superseded
 by `src/bidi_checker/`, which now exists; `results/` is kept as the default `--output` directory.
